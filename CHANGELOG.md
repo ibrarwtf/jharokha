@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.39.0
+
+- Input is refused with `front_changed` when another window came forward since the caller last looked: the window in front is read from the mark Windows draws under its taskbar icon, without reading any text, at every look and again before input is sent. A paste or a typed line no longer follows the user into the app they switched to between two calls. Read or status again, then retry. The rule does not apply where no such taskbar is found; `expect` and the other checks are unchanged. Not seen: two windows of one app, a change of tab inside a window.
+
 ## v0.38.3
 
 - Teams chats are resolved strictly. A name matches without its accents (`Zoe` is the `Zoë` shown, and the other way round). A person's name never resolves to a group whose list title or header lists them (in the list, the header or the people map), a group's name not to a person's chat or a group of another count, and a group named by its members (`Ana and Ben`) no longer holds on a header cut to the first and a count (`Ana…, +2`), which other groups share: name such a group by a people-map id whose names include the header's. A chat not resolved, or not the one the header shows after the click, fails with `not_found` (or `ambiguous`) and the candidates on screen, and nothing is read; before, the open chat could be read instead with `ok=true`.
