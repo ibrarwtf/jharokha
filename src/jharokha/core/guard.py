@@ -430,4 +430,4 @@ def check_keys(policy: Policy, chords: list[str], allow: str | None, app: str) -
         return
     hit = next((c for c in chords if policy.irreversible(c)), None)
     if hit:
-        raise Irreversible(f"{hit} is irreversible in {app}: it sends or submits what is there")
+        raise Irreversible(f"{hit} is irreversible in {app}: it sends, submits or deletes")

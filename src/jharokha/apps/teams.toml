@@ -35,9 +35,12 @@ optional = true
 # Enter in the compose box sends the message to everyone in the chat, and so does Ctrl+Enter
 # (also with formatting on, where Enter adds a line); Shift+Enter adds a line. Typed
 # newlines are sent as Shift+Enter, and Enter or Ctrl+Enter needs allow="irreversible".
+# Delete on a message selected in the thread deletes it for everyone. A policy holds for the
+# whole app and cannot tell the thread from the compose box, so Delete is held back
+# everywhere; Backspace, which a draft needs, is not.
 [app.teams.policy]
 newline = "shift+enter"
-irreversible_keys = ["enter", "ctrl+enter"]
+irreversible_keys = ["enter", "ctrl+enter", "delete"]
 
 [app.teams.view.chat]
 ready = "Type a message"
