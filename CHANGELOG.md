@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.40.0
+
+- `expect` is decided by the taskbar: once the app in front has been read surely by its text twice, some seconds apart, with the bar under the same icon, that icon is the app for the rest of the run, whatever the screen's text shows (a cleared terminal, a page under a tooltip, a web app with no page text), and a dialog of another app over it no longer reads as that app. While an icon is not known yet the text decides as before. The memory is forgotten when the taskbar moves or changes scale, or when a known icon reads surely as another app. An unrecognised screen no longer takes the name of the app it comes nearest. A `wrong_app` refusal names the app the taskbar shows in front. The input policy applied is that app's.
+- Input is refused with `front_changed` when a dark Windows Terminal shows another tab than the one last read in it: picked since the last look, or shown when the terminal was brought back by its taskbar icon. The selected tab is read from the pixels, so renaming a tab is no change; opening or closing a tab to its left is. Read again, select the tab you mean, then retry.
+
 ## v0.39.0
 
 - Input is refused with `front_changed` when another window came forward since the caller last looked: the window in front is read from the mark Windows draws under its taskbar icon, without reading any text, at every look and again before input is sent. A paste or a typed line no longer follows the user into the app they switched to between two calls. Read or status again, then retry. The rule does not apply where no such taskbar is found; `expect` and the other checks are unchanged. Not seen: two windows of one app, a change of tab inside a window.
