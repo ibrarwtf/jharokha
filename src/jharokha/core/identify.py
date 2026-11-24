@@ -26,9 +26,9 @@ from jharokha.core.models import Box, Line, iou
 from jharokha.core.text import find, fold, normalize
 
 THRESHOLD = 0.5
-# An unrecognised screen is still nearest an app that scores this much: half of what
-# recognises it, above what a stray word of another app's cues adds up to.
-NEAREST = 0.25
+# An unrecognised screen is still nearest an app that scores this much: above what a
+# stray word or two of another app's cues add up to on a screen that is not that app.
+NEAREST = 0.3
 ELSEWHERE = 0.3
 # Windows Terminal's body is (12, 12, 12), read as low as (8, 8, 8); a browser's web
 # shell is (0, 0, 0), which a looser match would take for the terminal.
