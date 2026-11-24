@@ -43,6 +43,17 @@ weight = 0.5
 pane = [0, 0, 1, 0.032]
 weight = 0.5
 
+# The tab strip's colour in the dark theme, (46, 46, 46), whatever the tabs are called: a
+# tab renamed (`workbench`), or titled by the program it runs, has no `PowerShell` in it,
+# and after `cls`, long output or in a pager no prompt shows either. With the body's
+# colour that is the terminal above the input guard's 0.6; without it, the strip alone
+# stays under the 0.5 that recognises an app (a dark editor's title bar).
+[[app.terminal.cue]]
+colour = [46, 46, 46]
+box = [0, 0.004, 1, 0.026]
+weight = 5
+optional = true
+
 [app.terminal.policy]  # Enter runs a command: terminal.run's job, so not refused here
 
 [app.terminal.view.shell]

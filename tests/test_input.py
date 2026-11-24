@@ -55,6 +55,22 @@ def test_focus_at_clicks_first_then_types(inp, monkeypatch):
     assert kinds[2:] == [inp.INPUT_KEYBOARD] * 4
 
 
+def test_focus_at_is_clicked_even_when_the_session_is_in_front(inp, monkeypatch):
+    """A target is what the text is for: clicked whatever window was in front. Clicked only
+    to bring the session forward, a web page's field under it (a portal's filter box) never
+    got the focus and the text was lost."""
+    monkeypatch.setattr(inp, "user32", FakeUser32([SESSION]))
+    inp.type_text(SESSION, "ab", focus_at=(5, 5))
+    kinds = [i.type for i in inp.sent]
+    assert kinds == [inp.INPUT_MOUSE] * 2 + [inp.INPUT_KEYBOARD] * 4
+    inp.sent.clear()
+    inp.press(SESSION, "ctrl+a", focus_at=(5, 5))
+    assert [i.type for i in inp.sent] == [inp.INPUT_MOUSE] * 2 + [inp.INPUT_KEYBOARD] * 4
+    inp.sent.clear()
+    inp.type_text(SESSION, "ab")  # no target: the focus stays where it is
+    assert [i.type for i in inp.sent] == [inp.INPUT_KEYBOARD] * 4
+
+
 def test_typing_stops_when_focus_leaves_mid_text(inp, monkeypatch):
     monkeypatch.setattr(inp, "user32", FakeUser32([SESSION, SESSION, OTHER]))
     with pytest.raises(inp.NotForeground, match="after 1 of 3 characters, 'a' being"):
@@ -85,6 +101,13 @@ def test_paste_sets_the_clipboard_presses_ctrl_v_then_enter_and_restores(inp, cl
     assert clip == ["user's text", "line 1\r\nline 2", "user's text"]
     vks = [i.u.ki.wScan for i in inp.sent]  # FakeUser32 maps scan code = vk
     assert vks == [inp.KEYS["ctrl"], ord("V"), ord("V"), inp.KEYS["ctrl"]] + [inp.KEYS["enter"]] * 2
+
+
+def test_paste_clicks_its_target_before_ctrl_v(inp, clip, monkeypatch):
+    monkeypatch.setattr(inp, "user32", FakeUser32([SESSION]))
+    inp.paste_text(SESSION, "func-request", focus_at=(5, 5))
+    kinds = [i.type for i in inp.sent]
+    assert kinds == [inp.INPUT_MOUSE] * 2 + [inp.INPUT_KEYBOARD] * 4
 
 
 def test_paste_restores_the_clipboard_when_nothing_was_sent(inp, clip, monkeypatch):

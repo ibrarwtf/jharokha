@@ -487,6 +487,7 @@ class Snapshot:
     confidence: float = 1.0
     info: dict[str, RegionInfo] = field(default_factory=dict)
     frame: Frame | None = None  # the pixels read, for a thread's bubbles
+    lead: float | None = None  # core.identify.Identity.lead
 
 
 class Executor(Protocol):
@@ -823,7 +824,7 @@ class Runner:
         if want == guard.ANY or (snap.app == GENERIC and self._last == want):
             return
         try:
-            guard.check_front(want, snap.app, snap.view, snap.confidence)
+            guard.check_front(want, snap.app, snap.view, snap.confidence, lead=snap.lead)
         except guard.WrongApp as e:
             refusal = guard.refusal(e, snap.spots)
             if snap.app not in (want, GENERIC, None):
@@ -835,7 +836,7 @@ class Runner:
                 self.ex.settle()
                 s = self._look()
                 try:
-                    guard.check_front(want, s.app, s.view, s.confidence)
+                    guard.check_front(want, s.app, s.view, s.confidence, lead=s.lead)
                     return
                 except guard.WrongApp:
                     if s.app not in (want, GENERIC, None):

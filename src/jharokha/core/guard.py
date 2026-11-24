@@ -33,12 +33,17 @@ WM_MOUSEMOVE = 0x0200
 # A mouse resting on a desk drifts by a pixel or two; a hand on it moves it further.
 MOVE_SLACK_PX = 4
 
-# Identified this surely, or the front app does not count as the one expected.
+# Identified this surely, or the front app does not count as the one expected...
 EXPECT_CONFIDENCE = 0.6
+# ...unless its score is this far ahead of every other app's: a terminal after `cls`, in a
+# pager or running a program shows none of its text cues and scores low, but nothing else
+# scores near it, and refusing it left no input that could bring a prompt back.
+EXPECT_LEAD = 0.25
 ANY = "any"  # expect when the app is in no definition
 # expect for the screen no definition recognises (core.apps.GENERIC, which imports this
 # module): it holds whenever nothing is recognised, at any confidence, since a generic
-# screen's confidence says how far the best app fell short, not how sure it is.
+# screen's confidence says how far the best app fell short, not how sure it is; and while
+# an app is recognised below EXPECT_CONFIDENCE, which is not surely that app either.
 GENERIC = "generic"
 MODIFIERS = ("ctrl", "alt", "shift", "win")
 _ALIASES = {"return": "enter", "escape": "esc", "control": "ctrl", "del": "delete"}
@@ -116,10 +121,10 @@ def refusal(
             f"{e}; nothing was sent. Bring {how} to the front, confirm with jharokha_status, "
             "and retry. Do not send it to the app in front instead."
         )
-        if e.front == GENERIC and e.want != GENERIC:
+        if e.want != GENERIC and e.front in (GENERIC, e.want):
             out += (
-                " If the app in front is the one you mean and jharokha does not recognise it, "
-                "pass expect='generic'."
+                " If the app in front is the one you mean and jharokha does not recognise it "
+                "surely, pass expect='generic'."
             )
         return "wrong_app", out
     if isinstance(e, Irreversible):
@@ -353,21 +358,25 @@ def check_front(
     view: str | None,
     confidence: float,
     min_confidence: float = EXPECT_CONFIDENCE,
+    lead: float | None = None,
 ) -> None:
     """Raises WrongApp unless expect ('terminal' or 'teams.chat') is what was identified in
-    front, at min_confidence or more; 'generic' holds while nothing is recognised."""
+    front, at min_confidence or more, or below it with a lead (core.identify.Identity.lead)
+    of EXPECT_LEAD or more over every other app; 'generic' holds while nothing is
+    recognised at min_confidence."""
     if expect == ANY:
         return
     want_app, _, want_view = expect.partition(".")
     on = f"{app} {view}, confidence {confidence}" if app else "a lock screen or nothing known"
-    if want_app == GENERIC and app == GENERIC:
+    if want_app == GENERIC and (app == GENERIC or (app and confidence < min_confidence)):
         return
     if app != want_app or (want_view and view != want_view):
         raise WrongApp(f"expected {expect} in front, but the screen shows {on}", want_app, app)
-    if confidence < min_confidence:
+    if confidence < min_confidence and (lead is None or lead < EXPECT_LEAD):
         raise WrongApp(
             f"expected {expect} in front; the screen looks like it, but only at confidence "
-            f"{confidence} (needs {min_confidence})",
+            f"{confidence} (needs {min_confidence}, or a lead of {EXPECT_LEAD} over every "
+            f"other app: {lead})",
             want_app,
             app,
         )

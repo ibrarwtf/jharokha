@@ -1147,7 +1147,7 @@ def build_server(
         rec["front"] = f"{ident.app}.{ident.view}" if ident.app else None
         if expect is not None:
             try:
-                guard.check_front(expect, ident.app, ident.view, ident.confidence)
+                guard.check_front(expect, ident.app, ident.view, ident.confidence, lead=ident.lead)
             except guard.WrongApp as e:
                 raise ScreenError(*guard.refusal(e, session.catalog.spots)) from None
         a = session.catalog.apps.get(ident.app or "")
@@ -1275,7 +1275,8 @@ def build_server(
         equally well is refused, not guessed: add nth or a region. Guarded,
         nothing sent when refused: pass expect, the app or app.view it is meant for
         ('terminal', 'teams.chat', or 'generic' for an app no definition knows): it must be
-        in front at confidence 0.6 (wrong_app). A click on a taskbar spot is not checked
+        in front at confidence 0.6, or below it far ahead of every other app ('generic'
+        holds while nothing is that sure) (wrong_app). A click on a taskbar spot is not checked
         against the app in front. The
         app's policy applies: in Teams a newline is Shift+Enter, and keys that send or
         submit (Enter in Teams or a browser, Ctrl+Enter or Alt+S in Outlook) are refused

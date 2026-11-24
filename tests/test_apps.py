@@ -395,3 +395,51 @@ def test_regions_take_the_pane_under_their_point_else_their_box():
     # `to` widens a region over cells, as a calendar grid's.
     cells = [(300, 216, 40, 924), (341, 216, 165, 34), (1035, 1055, 165, 85)]
     assert apps.pane_at(cells, (0.26, 0.19), (0.97, 0.9), W, H) == (300, 216, 900, 924)
+
+
+def test_a_renamed_terminal_tab_with_no_prompt_is_the_terminal_by_its_tab_strip():
+    """Tabs called `workbench` and `run-manually`, after a cls or with a program running: no
+    `PowerShell` and no prompt on screen, which left the terminal under the input guard's
+    0.6 and every input refused, even a click on another tab. The tab strip's colour above
+    the body's makes it the terminal, also with the session's taskbar at the top, which
+    draws the window lower; without the strip's colour it stays below 0.6 as before."""
+    import numpy as np
+
+    from jharokha.core.panes import colour_share
+
+    cat = apps.catalog().apps.values()
+    bar = 59
+    shown = [
+        ("claude", 55, bar + 16),
+        ("workbench", 331, bar + 15),
+        ("[16:12] start row 255 (attempt 3/5; 1 done, 8 waiting)", 10, bar + 60),
+    ]
+    # The strip: (46, 46, 46) above the body, one tab cut out of it in the body's colour.
+    px = np.full((H, W, 4), 12, np.uint8)
+    px[bar : bar + 38, :, :3] = 46
+    px[bar : bar + 38, 560:840, :3] = 12
+    px[:bar, :, :3] = 230
+    frame = Frame(W, H, px.tobytes(), 1, 0.0)
+    panes = [(0, 0, W, bar), (0, bar, W - 20, H - bar), (W - 20, bar, 20, H - bar)]
+
+    def painted(box, rgb, tol):  # noqa: ANN001, ANN202
+        return colour_share(frame, box, rgb, tol)
+
+    lines = lines_for(shown)
+    who = identify(cat, lines, panes, (12, 12, 12), W, H, bar, painted)
+    assert who.app == "terminal" and who.confidence >= 0.6
+    assert who.lead is not None and who.lead >= 0.25
+    who = identify(cat, lines, panes, (12, 12, 12), W, H, bar)
+    assert who.confidence < 0.6
+
+
+def test_a_colour_cue_needs_its_box():
+    with pytest.raises(apps.AppError, match="colour needs box"):
+        apps.parse("""format = 1
+[app.x]
+name = "X"
+[[app.x.cue]]
+colour = [46, 46, 46]
+[app.x.view.a.region.r]
+box = [0, 0, 1, 1]
+""")

@@ -297,6 +297,24 @@ def test_front_app_must_be_the_expected_one_and_sure():
         check_front("teams", None, None, 1.0)
 
 
+def test_an_app_far_ahead_of_every_other_holds_below_the_confidence():
+    """A terminal after cls, in a pager or running a program scores low for want of its
+    text cues, but nothing else comes near: its lead lets its own input through, and
+    'generic' holds while it is below 0.6, so a click on a tab is never refused both ways."""
+    check_front("terminal", "terminal", "shell", 0.49, lead=0.42)
+    with pytest.raises(WrongApp, match="or a lead of 0.25"):
+        check_front("terminal", "terminal", "shell", 0.46, lead=0.05)
+    with pytest.raises(WrongApp):
+        check_front("terminal", "browser", "page", 0.49, lead=0.42)  # not the app expected
+    check_front("generic", "terminal", "shell", 0.49)
+    with pytest.raises(WrongApp, match="screen shows terminal shell"):
+        check_front("generic", "terminal", "shell", 0.8)
+    with pytest.raises(WrongApp):
+        check_front("generic", None, None, 0.3)  # a lock screen is no generic app
+    code, msg = refusal(WrongApp("x", "terminal", "terminal"))
+    assert code == "wrong_app" and "expect='generic'" in msg
+
+
 def test_every_refusal_has_a_code_and_a_next_step():
     cases = [
         (WrongApp("expected terminal in front", "terminal"), "wrong_app", "Bring terminal"),

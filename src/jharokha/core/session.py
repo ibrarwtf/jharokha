@@ -16,7 +16,7 @@ from jharokha.core.identify import Identity, identify
 from jharokha.core.lazy import LazyNumpy
 from jharokha.core.locate import RegionInfo, Spot, spot_px
 from jharokha.core.models import Box, Frame, Line, inside, iou
-from jharokha.core.panes import background, panes
+from jharokha.core.panes import background, colour_share, panes
 from jharokha.core.screen import MAX_VERIFY, Screen, ScreenError
 from jharokha.core.taskbar import Bar
 from jharokha.core.text import apply_verified, grid
@@ -82,6 +82,25 @@ def _swap(lines: list[Line], area: Box, within: Box | None, new: list[Line]) -> 
     return rest[:before] + new + rest[before:]
 
 
+def _grid_key(at: Where, name: str, box: Box) -> tuple[Any, ...]:
+    """A grid is kept per app, view, region, window size and where the region starts: the
+    session's taskbar moving to the top, or a pane splitting the body, moves the rows, and a
+    grid kept from before cut cells where there was no text (a fresh tab read as empty).
+    Not by the region's width or height, which a scrollbar coming and going changes."""
+    f, ident = at.frame, at.ident
+    return (ident.app, ident.view, name, f.width, f.height, box[0], box[1])
+
+
+def _fits(g: rows.Grid, box: Box) -> bool:
+    """Whether g's first row starts within a row of box's top, as a grid measured on that box
+    does (core.rows.calibrate moves it up as far as the box goes), and its first column
+    inside the box."""
+    return (
+        box[1] - 1 <= g.origin_y < box[1] + g.pitch + 1
+        and box[0] - 1 <= g.origin_x < box[0] + box[2]
+    )
+
+
 class Session:
     def __init__(self, screen: Screen, catalog: Catalog, capture: Capture | None = None) -> None:
         self.screen, self.catalog = screen, catalog
@@ -144,10 +163,20 @@ class Session:
 
     def _identify(self, frame: Frame, lines: list[Line], partial: bool) -> Where:
         found = panes(frame)
+        # The taskbar first: at the top, it draws every app lower, and its cues with it.
+        bar = taskbar.find(lines, found, frame.width, frame.height, self._bar_guess(frame))
         ident = identify(
-            self.catalog.apps.values(), lines, found, background(frame), frame.width, frame.height
+            self.catalog.apps.values(),
+            lines,
+            found,
+            background(frame),
+            frame.width,
+            frame.height,
+            bar.shift if bar else 0,
+            lambda box, rgb, tol: colour_share(frame, box, rgb, tol),
         )
         self.last = Where(frame, ident, found, lines, partial)
+        self.last._bar = bar
         if self.capture is not None and self.capture.enabled:
             self.capture.save(frame, ident, lines, self._placed(self.last), partial)
         return self.last
@@ -212,9 +241,11 @@ class Session:
 
     def bar(self, at: Where) -> Bar | None:
         """The session's taskbar on at's frame: at the top or bottom, or None (hidden)."""
-        f = at.frame
+        return at.bar(self._bar_guess(at.frame))
+
+    def _bar_guess(self, f: Frame) -> int:
         guess = self.catalog.session_box(TASKBAR, [], f.width, f.height)
-        return at.bar(guess[0][3] if guess else round(0.051 * f.height))
+        return guess[0][3] if guess else round(0.051 * f.height)
 
     def place(self, at: Where, app: str, view: str, name: str) -> tuple[Box, str] | None:
         f, cat = at.frame, self.catalog
@@ -305,8 +336,8 @@ class Session:
         they fit; else from calibration, else measured once from the pixels, snapped to
         whole pixels and kept. A read whose cells nearly all sit far from the templates
         means the grid is off (a zoom step, a resize), and it is searched back onto them."""
-        f, ident = at.frame, at.ident
-        key = (ident.app, ident.view, name, f.width, f.height)
+        f = at.frame
+        key = _grid_key(at, name, box)
         g = rows.measured(box, cal.pitch, cal.char_width, cal.origin) or self._grids.get(key)
         if g is None:
             g = rows.calibrate(f, at.lines, box)
@@ -318,7 +349,7 @@ class Session:
             if len(inside(at.lines, box)) >= 3:
                 self._grids[key] = g
         store = self._stores.get(glyphs.store_key(g))
-        if store is not None and store.grid is not None:
+        if store is not None and store.grid is not None and _fits(store.grid, box):
             last = self._reads.get(key)
             if last is not None and last.distance > glyphs.OFF_GRID:
                 moved = glyphs.snapped(glyphs.refine(f, store.grid, box, store))
@@ -329,8 +360,8 @@ class Session:
         return g
 
     def _by_cells(self, at: Where, name: str, box: Box, cal: apps.Grid) -> list[Line] | None:
-        f, ident = at.frame, at.ident
-        key = (ident.app, ident.view, name, f.width, f.height)
+        f = at.frame
+        key = _grid_key(at, name, box)
         g = self._grid(at, name, box, cal)
         if g is None:
             return None
@@ -353,7 +384,12 @@ class Session:
             return None  # nothing can name a cell yet: Windows OCR's words on the grid
         self._reads[key] = got
         self.unknown += got.unknown
-        return [ln for ln in rows.unwrap(got.lines, got.grid) if ln.text]
+        out = [ln for ln in rows.unwrap(got.lines, got.grid) if ln.text]
+        if not out and inside(at.lines, box):
+            # Text Windows OCR saw that the cells did not: the grid is off it. Its words
+            # stand, never an empty body (which hid a fresh tab's prompt from terminal.setup).
+            return None
+        return out
 
     def learn_glyphs(self, at: Where) -> int:
         """Templates from the two alphabet lines on screen (core.glyphs.learn_alphabet) in
@@ -376,8 +412,7 @@ class Session:
             if store.grid is not None:
                 # The grid the glyphs fit is the region's from now on, its pitch included.
                 self._stores[glyphs.store_key(store.grid)] = store
-                key = (ident.app, ident.view, name, f.width, f.height)
-                self._grids[key] = rows.spanning(store.grid, placed[0])
+                self._grids[_grid_key(at, name, placed[0])] = rows.spanning(store.grid, placed[0])
             learned += len(store)
         if learned:
             self._reads.clear()

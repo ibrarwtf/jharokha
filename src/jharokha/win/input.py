@@ -27,6 +27,7 @@ KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, KEYEVENTF_SCANCODE = 
 WHEEL_DELTA = 120
 WHEEL_BATCH = 10  # ticks in one wheel event
 KEY_S = 0.002  # between typed characters; a remote session takes them exact at none
+FOCUS_S = 0.15  # after clicking a target, for the field under it to take the focus
 PASTE_WAIT_S = 5.0  # for pasted text to arrive; the session fetches it from this machine
 GA_ROOT = 2
 BUTTONS = {  # down, up flags
@@ -285,14 +286,18 @@ def click(hwnd: int, x: int, y: int, button: str = "left", double: bool = False)
 
 def _ensure_foreground(hwnd: int, click_focus: bool) -> None:
     """Keys go to whatever window is in the foreground, so none is sent unless that is the
-    session. Windows may refuse SetForegroundWindow; a real click in the client, at the point
-    _active parked the cursor on, activates it where that fails."""
-    if user32.GetForegroundWindow() == hwnd:
-        return
+    session. With click_focus, the point _active put the cursor on (the call's target) is
+    clicked first, in front or not: the keys are meant for what is there. Clicked only when
+    the session did not come to the front by itself, a target in a web page (the Azure
+    portal's filter or name fields) was never focused, and the text went to whatever had the
+    focus before, or nowhere. The click also activates the session where
+    SetForegroundWindow fails."""
     if click_focus:
         down, up = BUTTONS["left"]
         _send(_mouse(down), _mouse(up))
-        time.sleep(0.3)
+        # A page focuses a field on the click's way through its scripts, and the client
+        # takes a moment to be the foreground when the click is what activated it.
+        time.sleep(FOCUS_S if user32.GetForegroundWindow() == hwnd else 0.3)
     if user32.GetForegroundWindow() != hwnd:
         raise NotForeground("the session did not take the foreground, so nothing was sent")
 

@@ -90,6 +90,7 @@ class SessionExecutor:
                 confidence=ident.confidence,
                 info=info,
                 frame=frame,
+                lead=ident.lead,
             )
         if fast:
             self._glanced = snap

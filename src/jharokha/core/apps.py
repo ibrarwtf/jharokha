@@ -99,12 +99,15 @@ class AppError(ValueError):
 @dataclass(frozen=True)
 class Cue:
     """One piece of evidence: text (any of several spellings) or a regex on screen, the
-    screen's background colour, or a pane about where the app draws one."""
+    screen's background colour, a pane about where the app draws one, or a colour that
+    paints most of a box (a tab strip's, whatever its tabs are called)."""
 
     text: tuple[str, ...] = ()
     regex: str | None = None
     background: RGB | None = None
     pane: Fraction | None = None
+    colour: RGB | None = None
+    box: Fraction | None = None  # where colour is looked for
     at: tuple[Point2, ...] = ()  # where the text's top-left belongs; any of these
     near: float = 0.1  # how far from `at` still counts as there, as a fraction
     weight: float = 1.0
@@ -119,6 +122,8 @@ class Cue:
             return self.text[0]
         if self.regex:
             return f"/{self.regex}/"
+        if self.colour:
+            return f"colour {self.colour} in {self.box}"
         return f"background {self.background}" if self.background else f"pane {self.pane}"
 
 
@@ -314,20 +319,20 @@ def _regex(v: Any, where: str) -> str:
 
 
 def _cue(t: dict[str, Any], where: str) -> Cue:
-    keys = ("text", "regex", "background", "pane", "at", "near", "weight", "report", "optional")
+    keys = (
+        *("text", "regex", "background", "pane", "colour", "box"),
+        *("at", "near", "weight", "report", "optional"),
+    )
     _only(t, keys, where)
-    kinds = [k for k in ("text", "regex", "background", "pane") if k in t]
+    kinds = [k for k in ("text", "regex", "background", "pane", "colour") if k in t]
     if len(kinds) != 1:
-        raise AppError(f"{where}: needs exactly one of text, regex, background, pane")
+        raise AppError(f"{where}: needs exactly one of text, regex, background, pane, colour")
+    if ("colour" in t) != ("box" in t):
+        raise AppError(f"{where}: colour needs box, and box is for colour")
     text: tuple[str, ...] = ()
     if "text" in t:
         text = _texts(t["text"], f"{where}.text")
-    bg = None
-    if "background" in t:
-        v = t["background"]
-        if not (isinstance(v, list) and len(v) == 3 and all(isinstance(c, int) for c in v)):
-            raise AppError(f"{where}.background must be [r, g, b]")
-        bg = (int(v[0]), int(v[1]), int(v[2]))
+    bg = _rgb(t["background"], f"{where}.background") if "background" in t else None
     at: tuple[Point2, ...] = ()
     if "at" in t:
         v = t["at"]
@@ -343,12 +348,20 @@ def _cue(t: dict[str, Any], where: str) -> Cue:
         regex=_regex(t["regex"], f"{where}.regex") if "regex" in t else None,
         background=bg,
         pane=_frac(t["pane"], f"{where}.pane") if "pane" in t else None,
+        colour=_rgb(t["colour"], f"{where}.colour") if "colour" in t else None,
+        box=_frac(t["box"], f"{where}.box") if "box" in t else None,
         at=at,
         near=_num(t.get("near", 0.1), f"{where}.near"),
         weight=_num(t.get("weight", 1.0), f"{where}.weight"),
         report=report,
         optional=_flag(t.get("optional", False), f"{where}.optional"),
     )
+
+
+def _rgb(v: Any, where: str) -> RGB:
+    if not (isinstance(v, list) and len(v) == 3 and all(isinstance(c, int) for c in v)):
+        raise AppError(f"{where} must be [r, g, b]")
+    return (int(v[0]), int(v[1]), int(v[2]))
 
 
 def _flag(v: Any, where: str) -> bool:

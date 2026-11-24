@@ -61,6 +61,20 @@ def background(frame: Frame) -> tuple[int, int, int]:
     return r, g, b
 
 
+def colour_share(frame: Frame, box: Box, rgb: tuple[int, int, int], tolerance: int) -> float:
+    """The share of box's pixels (every other one each way) within tolerance of rgb on every
+    channel: how much of a strip is painted that colour, such as a tab strip's."""
+    x, y, w, h = box
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(frame.width, x + w), min(frame.height, y + h)
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    a = np.frombuffer(frame.bgra, np.uint8).reshape(frame.height, frame.width, 4)
+    s = a[y0:y1:2, x0:x1:2, 2::-1].astype(np.int16)
+    near = (np.abs(s - np.array(rgb, np.int16)) <= tolerance).all(axis=2)
+    return float(near.mean())
+
+
 def reading_panes(frame: Frame, region: Box | None = None) -> list[Box] | None:
     """The panes to read the frame (or a region of it) in: the whole frame's panes, cut to
     the region so a region reads as it does on the full screen. None when the frame shows

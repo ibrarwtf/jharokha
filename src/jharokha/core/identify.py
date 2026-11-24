@@ -6,16 +6,18 @@ cues count fully where they belong (within `near` of an `at` position, which cal
 replaces with where the anchor was measured) and
 ELSEWHERE where they are on screen somewhere else; a background cue counts when the
 screen's main colour is within COLOUR of it; a pane cue when a pane found from the pixels
-overlaps its box by PANE_MATCH. The best pair is the answer. Its confidence is its score,
-halved when the best view of another app scores the same and full once it is 0.5 behind
-(the runner-up reported may be another view of the same app). Below
+overlaps its box by PANE_MATCH; a colour cue when SHARE of its box is painted within COLOUR
+of it. With the session's taskbar at the top (shift, its height in pixels), the app is
+drawn that much lower, and so is every place a cue names. The best pair is the answer. Its
+confidence is its score, halved when the best view of another app scores the same and full
+once it is 0.5 behind (the runner-up reported may be another view of the same app). Below
 THRESHOLD nothing is recognised and the screen is `generic`: panes only, with confidence
 1 - the best score."""
 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 
 from jharokha.core.apps import GENERIC, RGB, App, Cue
@@ -29,6 +31,7 @@ ELSEWHERE = 0.3
 # shell is (0, 0, 0), which a looser match would take for the terminal.
 COLOUR = 6
 PANE_MATCH = 0.6
+SHARE = 0.5
 CARET_MIN = 8  # letters a text cue needs before it may match without its first one
 
 
@@ -47,18 +50,41 @@ class Identity:
     def known(self) -> bool:
         return self.app is not None and self.app != GENERIC
 
+    @property
+    def lead(self) -> float | None:
+        """How far the app's best view scores ahead of the best view of any other app (the
+        generic screen aside); None when nothing is recognised."""
+        if not self.known:
+            return None
+        own = max((s for k, s in self.scores.items() if k.split(".")[0] == self.app), default=0)
+        rest = [s for k, s in self.scores.items() if k.split(".")[0] not in (self.app, GENERIC)]
+        return round(own - max(rest, default=0.0), 4)
+
 
 def _bare(s: str) -> str:
     return re.sub(r"[\W_]+", "", s)
+
+
+# The share of a box (client pixels) painted within a tolerance of a colour: core.panes'
+# colour_share over the frame.
+Painted = Callable[[Box, RGB, int], float]
 
 
 class _Evidence:
     """The screen, and each cue scored on it once."""
 
     def __init__(
-        self, lines: list[Line], panes: list[Box], background: RGB | None, w: int, h: int
+        self,
+        lines: list[Line],
+        panes: list[Box],
+        background: RGB | None,
+        w: int,
+        h: int,
+        shift: int = 0,
+        painted: Painted | None = None,
     ) -> None:
         self.lines, self.panes, self.background, self.w, self.h = lines, panes, background, w, h
+        self.shift, self.painted = shift, painted
         self.folded = [fold(ln.text).replace(" ", "") for ln in lines]
         self.seen: dict[Cue, float] = {}
         self.found: dict[str, Box] = {}
@@ -102,15 +128,19 @@ class _Evidence:
                 and max(abs(a - b) for a, b in zip(bg, cue.background, strict=True)) <= COLOUR
             )
         elif cue.pane is not None:
-            want = to_box(cue.pane, self.w, self.h)
+            want = self._down(to_box(cue.pane, self.w, self.h))
             s = float(any(iou(p, want) >= PANE_MATCH for p in self.panes))
+        elif cue.colour is not None and cue.box is not None:
+            want = self._down(to_box(cue.box, self.w, self.h))
+            s = float(self.painted is not None and self.painted(want, cue.colour, COLOUR) >= SHARE)
         elif hits := self.hits(cue):
             best = hits[0]
             if cue.at:
                 d, best = min(
                     (
                         min(
-                            ((b[0] / self.w - x) ** 2 + (b[1] / self.h - y) ** 2) ** 0.5
+                            ((b[0] / self.w - x) ** 2 + ((b[1] - self.shift) / self.h - y) ** 2)
+                            ** 0.5
                             for x, y in cue.at
                         ),
                         (b, t),
@@ -127,6 +157,10 @@ class _Evidence:
         self.seen[cue] = s
         return s
 
+    def _down(self, box: Box) -> Box:
+        x, y, w, h = box
+        return (x, y + self.shift, w, h)
+
     def present(self, text: tuple[str, ...]) -> bool:
         return bool(self.hits(Cue(text=text)))
 
@@ -138,8 +172,10 @@ def identify(
     background: RGB | None,
     width: int,
     height: int,
+    shift: int = 0,
+    painted: Painted | None = None,
 ) -> Identity:
-    ev = _Evidence(lines, panes, background, width, height)
+    ev = _Evidence(lines, panes, background, width, height, shift, painted)
     apps = list(apps)
     scored: list[tuple[float, str, str]] = []
     for app in apps:

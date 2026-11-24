@@ -13,6 +13,7 @@ import pytest
 from jharokha.core import glyphs
 from jharokha.core.models import Frame
 from jharokha.core.rows import Grid
+from jharokha.core.session import Where
 
 CW, PITCH = 10, 18
 OX, OY = 6, 4
@@ -259,3 +260,61 @@ def test_the_pitch_is_the_whole_period_the_rows_fold_onto():
     assert rows._whole(_profile([40.0], rng), 19, 37) is None  # noqa: SLF001
     half = _profile([40 + 23.5 * k for k in range(30)], rng)
     assert rows._whole(half, 19, 37) is None  # noqa: SLF001
+
+
+class _Engine:
+    """The second engine as Session reaches it (screen.source.reread): reads nothing."""
+
+    def __init__(self) -> None:
+        self.source = self
+
+    def reread(self, frame: Frame, boxes: list, margin: float = 0.5) -> list[str]:  # noqa: ARG002
+        return [""] * len(boxes)
+
+
+def _where(frame: Frame, lines: list) -> Where:
+    from jharokha.core.identify import Identity
+
+    return Where(frame, Identity("terminal", "shell", 1.0), [], lines)
+
+
+def test_a_grid_kept_for_a_region_lower_down_is_not_used_where_it_starts_higher():
+    """The taskbar moving, or a pane splitting the body, moves where the body starts: a grid
+    kept from the old box cut cells below all the text of a fresh tab (its banner and
+    prompt at the top), and the body read as empty."""
+    from jharokha.core import apps
+    from jharokha.core.models import Line
+    from jharokha.core.session import Session, _fits
+
+    s = Session(_Engine(), apps.load(None))  # type: ignore[arg-type]
+    low = (0, OY + 10 * PITCH, W, H - OY - 10 * PITCH)
+    text = ["x" * 40, "PS C:/work> dir", "y" * 30, "z" * 20, "w" * 35]
+    a = draw([""] * 10 + text)
+    lines_a = [
+        Line(t, (OX, OY + (10 + r) * PITCH, CW * len(t), PITCH - 4), ()) for r, t in enumerate(text)
+    ]
+    g = s._grid(_where(a, lines_a), "body", low, apps.Grid())  # pyright: ignore[reportPrivateUsage]
+    assert g is not None and _fits(g, low)
+    b = draw(text[:2])
+    lines_b = [
+        Line(t, (OX, OY + r * PITCH, CW * len(t), PITCH - 4), ()) for r, t in enumerate(text[:2])
+    ]
+    g = s._grid(_where(b, lines_b), "body", BOX, apps.Grid())  # pyright: ignore[reportPrivateUsage]
+    assert g is not None and _fits(g, BOX) and g.origin_y < OY + PITCH
+
+
+def test_a_grid_read_that_finds_no_text_where_ocr_did_keeps_ocrs_lines():
+    """Cells that come out blank under lines Windows OCR read (an engine that read nothing,
+    a grid off the text) leave those lines standing: an empty body hid a fresh tab's prompt
+    from terminal.setup."""
+    from jharokha.core import apps
+    from jharokha.core.models import Line
+    from jharokha.core.session import Session
+
+    s = Session(_Engine(), apps.load(None))  # type: ignore[arg-type]
+    text = ["PowerShell 7.6.0", "PS C:/work>", "x" * 30, "y" * 20]
+    f = draw(text)
+    lines = [Line(t, (OX, OY + r * PITCH, CW * len(t), PITCH - 4), ()) for r, t in enumerate(text)]
+    s._stores[(PITCH, CW)] = glyphs.Store()  # pyright: ignore[reportPrivateUsage]
+    got = s._by_cells(_where(f, lines), "body", BOX, apps.Grid())  # pyright: ignore[reportPrivateUsage]
+    assert got is None  # shape() then snaps Windows OCR's words to the grid
