@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.38.3
+
+- Teams chats are resolved strictly. A name matches without its accents (`Zoe` is the `Zoë` shown, and the other way round). A person's name never resolves to a group whose list title or header lists them (in the list, the header or the people map), a group's name not to a person's chat or a group of another count, and a group named by its members (`Ana and Ben`) no longer holds on a header cut to the first and a count (`Ana…, +2`), which other groups share: name such a group by a people-map id whose names include the header's. A chat not resolved, or not the one the header shows after the click, fails with `not_found` (or `ambiguous`) and the candidates on screen, and nothing is read; before, the open chat could be read instead with `ok=true`.
+- `act` with `allow="irreversible"` needs `expect`: without it, a key that sends went to whatever was in front. Refused as `bad_argument`, nothing sent. Actions are unchanged: each expects its own app.
+- Delete is irreversible in Teams (it deletes a message selected in the thread). Backspace stays free, since the policy cannot tell the thread from the compose box.
+
 ## v0.38.2
 
 - Input is no longer refused both ways. A terminal with renamed tabs, cleared, in a pager or running a program is recognised by its tab strip's colour; cues follow a taskbar at the top; an app far ahead of every other passes its own `expect` below the confidence; `generic` holds while nothing is recognised surely; and an unrecognised screen (a page under a tooltip, a web app with no page text) takes the name of the app it scores highest for. A refused `generic` names the app to pass instead.
