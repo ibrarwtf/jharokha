@@ -16,7 +16,9 @@ view = "chat"
 # matched as a name (a prefix up to an ellipsis, junk glyphs ignored), not as exact text.
 # An id of the people map is the chat it names, in the list and the header alike, under any
 # of its names. A chat already open is not clicked again in the list, which would also mark
-# it read.
+# it read. A person's name never names a group listing them; a group the list names by its
+# members (`Ana and Ben`) shows only the first and a count in the header (`Ana…, +2`), which
+# other groups share, so it holds only as a people-map id whose names include the header's.
 [[action.teams.open_chat.step]]
 do = "click"
 target = { name = "{name}", region = "list" }

@@ -381,15 +381,8 @@ def test_header_names_match_cut_short_and_beside_icon_glyphs():
     # A group chat's count right after the cut, unspaced.
     assert name_on(lines_for([("Ana Ald...,+2 ('2 Chat Shared", 0, 0)]), "Ana Alder, +2")
     assert not name_on(lines_for([("Ana Alt...,+2", 0, 0)]), "Ana Alder, +2")
-    # The list joins a group's members where its header cuts them before the count,
-    # and OCR reads the ellipsis as one dot.
-    assert name_on(lines_for([("Ana Ald…, +2", 0, 0)]), "Ana Alder and Ben Brook")
-    assert name_on(lines_for([("Ana A., +2", 0, 0)]), "Ana Alder and Ben Brook")
-    assert not name_on(lines_for([("Ana Ald…", 0, 0)]), "Ana Alder and Ben Brook")
-    assert not name_on(lines_for([("Ben Bro…, +2", 0, 0)]), "Ana Alder and Ben Brook")
-    # A group header cut to a first name, OCR losing the count and keeping its
-    # comma, or reading the ellipsis as a dot and losing the comma, an icon after it.
-    assert name_on(lines_for([("Anabel... ,", 0, 0)]), "Anabel Alder and Ben Brook")
+    # A group header cut to a first name, OCR reading the ellipsis as a dot and losing
+    # the comma, an icon after it.
     assert name_on(lines_for([("Anabel.  +2 42", 0, 0)]), "Anabel Alder, +2")
     assert not name_on(lines_for([("Anabel...", 0, 0)]), "Anabel Alder and Ben Brook")
     assert not name_on(lines_for([("Anabel... ,", 0, 0)]), "Anabel Alder (Guest)")
@@ -486,8 +479,9 @@ def test_the_list_entry_clicked_is_the_one_whose_title_names_the_chat():
     # preview row, and a tie or nothing is refused with the entries to pick from.
     assert at("Bo", None).box[1] == 170  # type: ignore[union-attr]
     assert at("lindqvist", None).box[1] == 170  # type: ignore[union-attr]
-    ana_or_team = at("Ana", None)
-    assert isinstance(ana_or_team, Miss) and "ambiguous" in ana_or_team.reason
+    # A first name is the person's chat, not a group whose title lists them.
+    assert at("Ana", None).box[1] == 50  # type: ignore[union-attr]
+    assert isinstance(at("Ana Alder, +3", None), Miss)
     nobody = at("Cy North", None)
     assert isinstance(nobody, Miss) and "Bo Lindqvist" in nobody.candidates
     with pytest.raises(ValueError, match="locator name takes"):
@@ -530,6 +524,61 @@ def test_the_teams_actions_open_a_chat_by_its_id_in_the_people_map():
     # A display name still opens its chat without one.
     r = Runner(ex).run(actions.builtin()["teams.open_chat"], {"name": "Ana Alder, +2"})
     assert r.ok and ex.opened == "Ana Ald…, +2" and len(ex.inputs) == 2
+
+
+def test_a_chat_name_matches_without_its_accents_and_never_a_group_that_lists_it():
+    from jharokha.core.actions import name_on
+
+    assert name_on(lines_for([("Zoë Quist", 0, 0)]), "Zoe")
+    assert name_on(lines_for([("Zoe Quist", 0, 0)]), "Zoë Quist")
+    assert name_on(lines_for([("Zoë Qui…", 0, 0)]), "Zoe Quist")
+    # A person's chat is not a group whose header or title lists them.
+    for group in ("Bo Lindqvist, +2", "Bo Lindq…, +2", "Bo Lindq… ,", "Bo Lindqvist and Cy North"):
+        assert not name_on(lines_for([(group, 0, 0)]), "Bo Lindqvist"), group
+        assert not name_on(lines_for([(group, 0, 0)]), "bo", PEOPLE), group
+    # Nor a group the person's chat, a group of another count, or one cut to its first
+    # name, which other groups share.
+    assert not name_on(lines_for([("Ana Ald…", 0, 0)]), "Ana Alder, +2")
+    assert not name_on(lines_for([("Ana Ald…, +3", 0, 0)]), "Ana Alder, +2")
+    assert not name_on(lines_for([("Ana Ald…, +2", 0, 0)]), "Ana Alder and Ben Brook")
+    bo = people.parse({"people": {"bo": {"names": ["Bo Lindqvist"]}}})
+    assert bo.chat_in("Bo Lindqvist, Cy North, +4") == ""
+
+
+@dataclass
+class Shows(Scripted):
+    """A Teams screen whose header shows the chat of the list row clicked, by its top."""
+
+    opened: str = ""
+    rows: dict[int, str] = field(default_factory=dict)
+
+    def read(self) -> Snapshot:
+        snap = super().read()
+        info = {"teams.list": RegionInfo("list", "entries")}
+        return replace(snap, lines=snap.lines + lines_for([(self.opened, 220, 10)]), info=info)
+
+    def click(self, x: int, y: int, button: str = "left", double: bool = False) -> None:
+        super().click(x, y, button, double)
+        self.opened = next((h for top, h in self.rows.items() if top <= y < top + 12), "")
+
+
+def test_a_chat_that_is_not_on_screen_fails_with_the_candidates_and_reads_nothing():
+    regions = {"teams": {"teams.list": LIST_BOX, "teams.header": (210, 0, 430, 32)}}
+    shown = [("Bo Lindqvist, Cy North", 10, 50), ("10:42", 160, 50), ("Cy: done", 10, 66)]
+    shown += [("Zoë Quist", 10, 110), ("09:15", 160, 110), ("Thanks", 10, 126)]
+    heads = {50: "Bo Lindqvist, +2", 110: "Zoë Quist"}
+    latest = actions.builtin()["teams.latest"]
+    for chat, pm in (("Bo Lindqvist", None), ("bo", PEOPLE)):
+        # The group open now and in the list names the person, but is not their chat.
+        ex = Shows({"teams": shown}, "teams", regions=regions, opened=heads[50], rows=heads)
+        r = Runner(ex, people=pm).run(latest, {"chat": chat})
+        assert not r.ok and r.failed and r.failed["code"] == "not_found", (chat, r.failed)
+        assert "Bo Lindqvist, Cy North" in r.failed["candidates"][0] and not ex.inputs
+        assert not r.items
+    # The header shows the name accented as the list does.
+    ex = Shows({"teams": shown}, "teams", regions=regions, opened=heads[50], rows=heads)
+    r = Runner(ex).run(actions.builtin()["teams.open_chat"], {"name": "Zoe"})
+    assert r.ok and ex.opened == "Zoë Quist", r.failed
 
 
 def test_a_short_line_is_typed_and_a_long_one_pasted_else_typed():

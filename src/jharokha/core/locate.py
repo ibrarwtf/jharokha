@@ -24,14 +24,13 @@ from __future__ import annotations
 
 import difflib
 import re
-import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from jharokha.core import readers
 from jharokha.core.models import Box, Line, Point, Word, inside, rows, union
-from jharokha.core.people import People
-from jharokha.core.text import clean, find, fold
+from jharokha.core.people import People, lists
+from jharokha.core.text import clean, find, fold, unaccented
 
 KEYS = ("text", "regex", "name", "region", "right_of", "left_of", "below", "above", "spot", "nth")
 _SIDES = ("right_of", "left_of", "below", "above")
@@ -322,14 +321,16 @@ def _named(
 
 def _plain(s: str) -> str:
     """fold without accents: a name typed as `bea` is the `Béa` the list shows."""
-    d = unicodedata.normalize("NFKD", s)
-    return fold("".join(c for c in d if not unicodedata.combining(c)))
+    return fold(unaccented(s))
 
 
 def _title_score(title: str, name: str) -> int:
     """How well a list entry's title names name: 3 the whole title, 2 the title cut short
     where name goes on (`Ana Ald…`) or name the start of the title (a first name), 1 each
-    word of name starting a word of the title (`bea` in `Ana-Lou Béa Brook`), else 0."""
+    word of name starting a word of the title (`bea` in `Ana-Lou Béa Brook`), else 0. A
+    title listing several people is a group's: 0 for a name that lists nobody else."""
+    if lists(title) and not lists(name):
+        return 0
     cut = bool(re.search(r"(?:\.{2,}|…)\s*$", title))
     t = _plain(re.sub(r"(?:\.{2,}|…)\s*$", "", title)).strip()
     q = _plain(name).strip()

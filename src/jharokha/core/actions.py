@@ -92,9 +92,9 @@ from jharokha.core.locate import (
     unwrapped,
 )
 from jharokha.core.models import Box, Frame, Line, Word, inside, union
-from jharokha.core.people import People
+from jharokha.core.people import People, lists
 from jharokha.core.screen import ScreenError, Settled
-from jharokha.core.text import find, fold
+from jharokha.core.text import find, fold, unaccented
 
 FORMAT = 1
 NEWLINES = ("enter", "shift+enter", "forbid")
@@ -104,9 +104,12 @@ COMMON = ("do", "expect", "unless", "timeout_s", "label")
 INPUT = ("click", "type", "press", "scroll", "run", "write_file", "edit_file")
 # Refusals, where nothing more was sent: the input tools' codes (core.guard), and locked.
 REFUSALS = ("wrong_app", "irreversible", "input_leased", "user_active", "locked")
-# Codes of a failed step, beside the refusals, for the terminal: whether anything was sent
-# is in each one's reason.
+# Codes of a failed step, beside the refusals, for targets and the terminal: whether
+# anything was sent is in each one's reason.
 FAIL_CODES = {
+    "not_found": "the target, or the chat a step expected, is not on screen; candidates "
+    "lists what is",
+    "ambiguous": "several things on screen fit the target alike; nothing was picked",
     "not_prepared": "no JK state prompt in the tab in front; nothing was sent",
     "not_a_shell": "the tab in front runs a full-screen program (a TUI), not a shell; "
     "nothing was sent",
@@ -872,7 +875,8 @@ class Runner:
         spots = self._short(snap.spots)
         hit = locate(loc, snap.lines, regions, spots, screen, info, self.people)
         if isinstance(hit, Miss):
-            raise _Fail(f"{loc.describe()}: {hit.reason}", hit.candidates)
+            code = "ambiguous" if "ambiguous" in hit.reason else "not_found"
+            raise _Fail(f"{loc.describe()}: {hit.reason}", hit.candidates, code)
         return hit
 
     def _short(self, named: Mapping[str, Any]) -> dict[str, Any]:
@@ -1782,7 +1786,16 @@ class Runner:
             if ok:
                 return snap
             if self.ex.now() >= end:
-                raise _Fail(f"{what} {_describe(cond)} within {timeout:g} s: {why}")
+                if "name" not in cond:
+                    raise _Fail(f"{what} {_describe(cond)} within {timeout:g} s: {why}")
+                # Another chat open is not this one: what it shows instead, to name it by.
+                box = self._regions(snap).get(str(cond.get("region", "")))
+                shown = row_texts(inside(snap.lines, box) if box else snap.lines)
+                raise _Fail(
+                    f"{what} {_describe(cond)} within {timeout:g} s: {why}; nothing was read",
+                    tuple(shown)[:5],
+                    "not_found",
+                )
             self.ex.wait(POLL_S)
 
 
@@ -1905,24 +1918,34 @@ def _wrapped(lines: list[Line]) -> list[Line]:
 _ELLIPSIS = re.compile(r"(?:\.{2,}|…)$")
 _CUT_DOT = re.compile(r"(\w)\.(\s*,?\s*\+\d)")
 # A group's count after its cut name; OCR may lose the count and keep its comma.
-_COUNT = re.compile(r"^(?:,|,?\+\d+)$")
-_GROUP = re.compile(r",|\sand\s")  # a group chat as the list names it: `Ana, Ben, +2`
+_COUNT = re.compile(r"^,?\s*\+(\d+)|^,")
+_PLUS = re.compile(r"\+\s*(\d+)\s*$")
 NAME_RATIO = 0.85  # how alike a name and what a header shows of it must read
 
 
 def name_on(lines: list[Line], want: str, people: People | None = None) -> bool:
     """Whether a row shows the name want as a header does: whole, or cut short at its end
     (`Ana Ald…`), with an avatar's initials or an icon OCR read as a stray glyph or two in
-    front, and a character or two misread. An empty name is always shown. want an id of
-    the people map is the chat it names, shown under any of that chat's names (core.people:
-    cut in the middle, `Ana Ald…, +2`), and not a chat whose name only starts the same."""
+    front, a character or two misread, and accents ignored. An empty name is always shown.
+    want an id of the people map is the chat it names, shown under any of that chat's names
+    (core.people: cut in the middle, `Ana Ald…, +2`), and not a chat whose name only starts
+    the same. A person's name is not shown by a group's header that lists them, nor a
+    group's by a person's, nor by a header with another count; a group the list names by
+    its members (`Ana and Ben`) is not shown by a header cut to the first and a count
+    (`Ana…, +2`), which other groups share: name it by an id of the people map instead."""
     if people and (cid := people.chat_of(want)):
         return any(people.chat_in(row) == cid for row in row_texts(lines))
     w = _compact(want)
     if not w:
         return True
-    group = bool(_GROUP.search(want))
+    group = lists(want)
+    count = m.group(1) if (m := _PLUS.search(want)) else None
     for row in row_texts(lines):
+        # A header's tabs carry counts of their own (`Files +4`): a count alone does not
+        # make a row a group's.
+        listed = lists(row)
+        if listed != group and not (group and re.search(r"\+\d", row)):
+            continue
         if w in _compact(row):
             return True
         # OCR reads a group header's ellipsis as one dot too, losing the comma at times
@@ -1935,18 +1958,19 @@ def name_on(lines: list[Line], want: str, people: People | None = None) -> bool:
             cut = bool(_ELLIPSIS.search(tok))
             if not cut and j < len(tokens) - 1:
                 continue  # a cut name ends at its ellipsis, a whole one anywhere
-            # A group's header cuts its members' names short before their count, where the
-            # list joins them (`Ana and Ben` over `Ana…, +2`): its start is enough.
-            # Only a group's name: a person's chat starting the same is another chat.
-            counted = group and _COUNT.match("".join(tokens[j + 1 : j + 3]))
+            # What follows a cut name says whose it is: a comma or a count a group's, which
+            # a person's chat starting the same is not; another count another group.
+            after = _COUNT.match(" ".join(tokens[j + 1 : j + 3]))
+            shown = after.group(1) if after else None
+            if cut and (bool(after) != group or (count and shown and shown != count)):
+                continue
             for i in range(j + 1):
                 got = _compact(" ".join(tokens[i : j + 1]))
                 if not got:
                     continue
                 if difflib.SequenceMatcher(None, got, w, autojunk=False).ratio() >= NAME_RATIO:
                     return True
-                least = 4 if counted else max(4, len(w) // 2)
-                if cut and len(got) >= least and w.startswith(got):
+                if cut and len(got) >= max(4, len(w) // 2) and w.startswith(got):
                     return True
     return False
 
@@ -1957,7 +1981,7 @@ def _seen(it: Any) -> str:
 
 
 def _compact(s: str) -> str:
-    return re.sub(r"[\W_]+", "", fold(_ELLIPSIS.sub("", s.strip()))).lower()
+    return re.sub(r"[\W_]+", "", unaccented(fold(_ELLIPSIS.sub("", s.strip())))).lower()
 
 
 def _merge(older: list[Any], newer: list[Any]) -> tuple[list[Any], bool]:

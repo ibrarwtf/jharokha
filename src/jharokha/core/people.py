@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from jharokha.core.text import normalize
+from jharokha.core.text import normalize, unaccented
 
 ME = "me"
 _ELLIPSIS = re.compile(r"\s*(?:\.{2,}|…)\s*$")
@@ -44,10 +44,17 @@ _COMMA = re.compile(r"\s*,")
 _MARKS = re.compile(r"[^,()]")
 _INITIALS = re.compile(r"^[A-Z]{1,2}\s+(?=\S)")
 _MIN_CUT = 4  # folded characters a cut name must keep to match
+_LISTS = re.compile(r",|\s(?:and|&)\s", re.IGNORECASE)
 
 
 def fold(s: str) -> str:
-    return re.sub(r"[\W_]+", "", normalize(s).lower())
+    return re.sub(r"[\W_]+", "", unaccented(normalize(s)).lower())
+
+
+def lists(s: str) -> bool:
+    """Whether a name lists several people, as a group chat's does (`Ana, Ben`, `Ana and
+    Ben`, `Ana Ald…, +2`): a person's name in it is not that person's chat."""
+    return bool(_LISTS.search(s))
 
 
 @dataclass(frozen=True)
@@ -85,22 +92,27 @@ class People:
     def chat_in(self, text: str) -> str:
         """The id of the chat named somewhere in a header's text, among the icons, tabs and
         counts around it: of every run of its words that names one, a chat's own name
-        first, then the most text matched, then the longest name."""
+        first, then the most text matched, then the longest name. A text that lists
+        several people is a group's, never the chat of a person among them."""
         words = text.split()
+        persons = not lists(text)
         best: tuple[tuple[int, int, int], str] = ((0, 0, 0), "")
         for a in range(len(words)):
             for b in range(a + 1, len(words) + 1):
-                got = self._chat(" ".join(words[a:b]))
+                got = self._chat(" ".join(words[a:b]), persons)
                 if got[1] and got[0] > best[0]:
                     best = got
         return best[1]
 
-    def _chat(self, shown: str) -> tuple[tuple[int, int, int], str]:
+    def _chat(self, shown: str, persons: bool = True) -> tuple[tuple[int, int, int], str]:
         """The best chat a text shows, with its rank (own name, text matched, name)."""
         best: tuple[tuple[int, int, int], str] = ((0, 0, 0), "")
         span = len(fold(shown))
         named = [(1, cid, names) for cid, names in self.chats.items()]
-        named += [(0, self.chat_with.get(pid, pid), names) for pid, names in self.people.items()]
+        if persons:
+            named += [
+                (0, self.chat_with.get(pid, pid), names) for pid, names in self.people.items()
+            ]
         for own, cid, names in named:
             for name in names:
                 rank = (own, span, len(fold(name)))

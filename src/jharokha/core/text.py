@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from jharokha.core.models import Box, Line, Word, inside, rows, union
@@ -363,6 +364,13 @@ def normalize(s: str) -> str:
 def fold(s: str) -> str:
     """s as find compares it: normalized, lower case, lookalikes folded."""
     return normalize(s).lower().translate(_FOLD)
+
+
+def unaccented(s: str) -> str:
+    """s without its accents: a name typed as `bea` is the `Béa` a screen shows. NFKD also
+    spells `…` as dots, so it comes after anything that looks for an ellipsis."""
+    d = unicodedata.normalize("NFKD", s)
+    return "".join(c for c in d if not unicodedata.combining(c))
 
 
 def _match(ref: str, words: tuple[Word, ...]) -> Match:
