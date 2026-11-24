@@ -107,7 +107,7 @@ def main() -> None:
     a.add_argument(
         "--allow",
         choices=["irreversible"],
-        help="send a key the app's policy calls irreversible (Enter in Teams or a browser)",
+        help="send a key the app's policy calls irreversible (Enter in Teams); needs --expect",
     )
     a.add_argument("--quiet", action="store_true", help="do not read the screen afterwards")
     d = sub.add_parser("do", help="run an action (see `jharokha apps`)")

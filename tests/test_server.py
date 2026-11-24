@@ -450,7 +450,13 @@ async def test_the_front_apps_policy_shapes_and_holds_back_keys():
         # A newline is never Enter here, so typed or pasted text cannot send.
         r = await act(op="paste", text="x\n", show="none")
         assert not r.is_error and source.items[-1][0] == "pressed shift+enter"
-        r = await act(op="press", keys="enter", allow="irreversible")
+        # A key that sends goes only where the caller says it is meant to.
+        n = len(source.items)
+        for op, extra in (("press", {"keys": "enter"}), ("type", {"text": "go\n"})):
+            r = await act(op=op, allow="irreversible", show="none", **extra)
+            assert r.is_error and text(r).startswith("bad_argument: allow='irreversible' needs")
+        assert len(source.items) == n
+        r = await act(op="press", keys="enter", allow="irreversible", expect="chat")
         assert not r.is_error and "pressed enter" in text(r)
         # Refused part-way: the error says what went before.
         source.calls, source.busy_from = 0, 2
