@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.38.2
+
+- Input is no longer refused both ways. A terminal with renamed tabs, cleared, in a pager or running a program is recognised by its tab strip's colour; cues follow a taskbar at the top; an app far ahead of every other passes its own `expect` below the confidence; `generic` holds while nothing is recognised surely; and an unrecognised screen (a page under a tooltip, a web app with no page text) takes the name of the app it scores highest for. A refused `generic` names the app to pass instead.
+- A character grid kept for another region box no longer blanks the terminal body, which left `terminal.setup` with no prompt to find in a fresh tab.
+- `type`, `paste` and `press` with a target click it even when the session is already in front: text typed at a page's field went nowhere.
+- `browser.goto` no longer checks for the whole URL in the address bar after Enter (the bar cuts a long URL short, so it reported a failure after navigating). `outlook.unread` opens a folder listed twice by its first entry.
+- A bare `until` string written as a pattern (`\d`, `\s`, `.*`) is taken as a regex.
+
 ## v0.38.1
 
 - The terminal's state prompt is marked `JK` (`JHAROKHA_MARK` sets another marker) and its numbering filter is `jk`: run `terminal.setup` once more in a tab prepared by an earlier version. A terminal is still recognised by a two-letter marker before the counter.
