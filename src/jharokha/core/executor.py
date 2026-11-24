@@ -91,6 +91,7 @@ class SessionExecutor:
                 info=info,
                 frame=frame,
                 lead=ident.lead,
+                nearest=ident.nearest,
             )
         if fast:
             self._glanced = snap

@@ -32,7 +32,8 @@ required = false
 
 [[action.outlook.unread.step]]
 do = "click"
-target = { text = "{folder}", region = "folders" }
+# A folder pinned under Favourites is listed twice, and either entry opens it: the first.
+target = { text = "{folder}", region = "folders", nth = 1 }
 expect = { gone = "Add account", region = "folders" }
 
 [[action.outlook.unread.step]]

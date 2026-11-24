@@ -297,6 +297,18 @@ def test_front_app_must_be_the_expected_one_and_sure():
         check_front("teams", None, None, 1.0)
 
 
+def test_an_unrecognised_screen_takes_the_name_of_the_app_it_comes_nearest():
+    """A page under a tooltip reads as generic on one look and as the browser on the next:
+    the browser's name holds on both, and no other app's does."""
+    check_front("browser", "generic", "screen", 0.69, nearest="browser")
+    check_front("browser.page", "generic", "screen", 0.69, nearest="browser")
+    check_front("generic", "generic", "screen", 0.69, nearest="browser")
+    with pytest.raises(WrongApp, match="screen shows generic screen"):
+        check_front("teams", "generic", "screen", 0.69, nearest="browser")
+    with pytest.raises(WrongApp):
+        check_front("browser", "generic", "screen", 0.89)
+
+
 def test_an_app_far_ahead_of_every_other_holds_below_the_confidence():
     """A terminal after cls, in a pager or running a program scores low for want of its
     text cues, but nothing else comes near: its lead lets its own input through, and

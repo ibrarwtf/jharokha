@@ -23,8 +23,9 @@ text = "{url}"
 [[action.browser.goto.step]]
 do = "press"
 keys = "enter"
-expect = { text = "{url}", region = "address" }
-timeout_s = 15
+# No check of the address afterwards: the bar cuts a long URL short and a site redirects,
+# so the URL typed is often not the text shown once the page has loaded. The caller reads
+# the page it asked for.
 
 # A named button on a page can submit or buy: a click is no key the policy knows, so the
 # user names the buttons and the agent reads the page before each click.

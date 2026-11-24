@@ -102,6 +102,7 @@ MAX_SLEEP_S = 300.0
 AGREE_S = 0.3  # between the two looks a list read as items takes
 OPS = ("click", "double_click", "right_click", "type", "paste", "press", "scroll")
 CONDITIONS = ("text", "regex", "gone", "ready")
+_PATTERN = re.compile(r"\\[dDwWsSb]|\.[*+]")  # what only a regex holds, never a screen's text
 STALE = 0.05  # of the client area: a calibration anchor this far from where it was measured
 
 
@@ -992,7 +993,12 @@ def build_server(
         return [json.dumps(meta), Image(data=data, format="webp")]
 
     def condition(until: str | dict[str, Any]) -> tuple[dict[str, Any], float]:
-        cond = {"text": until} if isinstance(until, str) else dict(until)
+        if isinstance(until, str):
+            # A bare string is a text, matched as find matches; one written as a pattern
+            # (\d, \s, .*) can never be found as text, so it is taken as the regex it is.
+            cond = {"regex" if _PATTERN.search(until) else "text": until}
+        else:
+            cond = dict(until)
         timeout = cond.pop("timeout_s", 10)
         keys = [k for k in CONDITIONS if cond.get(k)]
         extra = sorted(set(cond) - set(CONDITIONS))
@@ -1147,7 +1153,14 @@ def build_server(
         rec["front"] = f"{ident.app}.{ident.view}" if ident.app else None
         if expect is not None:
             try:
-                guard.check_front(expect, ident.app, ident.view, ident.confidence, lead=ident.lead)
+                guard.check_front(
+                    expect,
+                    ident.app,
+                    ident.view,
+                    ident.confidence,
+                    lead=ident.lead,
+                    nearest=ident.nearest,
+                )
             except guard.WrongApp as e:
                 raise ScreenError(*guard.refusal(e, session.catalog.spots)) from None
         a = session.catalog.apps.get(ident.app or "")

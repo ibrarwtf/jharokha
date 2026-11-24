@@ -121,6 +121,8 @@ def refusal(
             f"{e}; nothing was sent. Bring {how} to the front, confirm with jharokha_status, "
             "and retry. Do not send it to the app in front instead."
         )
+        if e.want == GENERIC and e.front not in (GENERIC, None):
+            out += f" If {e.front} is the app you mean, pass expect='{e.front}'."
         if e.want != GENERIC and e.front in (GENERIC, e.want):
             out += (
                 " If the app in front is the one you mean and jharokha does not recognise it "
@@ -359,16 +361,21 @@ def check_front(
     confidence: float,
     min_confidence: float = EXPECT_CONFIDENCE,
     lead: float | None = None,
+    nearest: str | None = None,
 ) -> None:
     """Raises WrongApp unless expect ('terminal' or 'teams.chat') is what was identified in
     front, at min_confidence or more, or below it with a lead (core.identify.Identity.lead)
-    of EXPECT_LEAD or more over every other app; 'generic' holds while nothing is
-    recognised at min_confidence."""
+    of EXPECT_LEAD or more over every other app, or the app an unrecognised screen comes
+    nearest (core.identify.Identity.nearest): a screen that flips between an app and
+    `generic` from one look to the next takes the app's name on both. 'generic' holds while
+    nothing is recognised at min_confidence."""
     if expect == ANY:
         return
     want_app, _, want_view = expect.partition(".")
     on = f"{app} {view}, confidence {confidence}" if app else "a lock screen or nothing known"
     if want_app == GENERIC and (app == GENERIC or (app and confidence < min_confidence)):
+        return
+    if app == GENERIC and nearest == want_app:
         return
     if app != want_app or (want_view and view != want_view):
         raise WrongApp(f"expected {expect} in front, but the screen shows {on}", want_app, app)

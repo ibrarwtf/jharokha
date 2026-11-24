@@ -188,6 +188,9 @@ async def test_until_waits_for_a_condition_after_input(source):
         assert "until_ms=" in text(r)
         r = await c.call_tool("jharokha_act", {"op": "paste", "text": "long script"})
         assert "pasted long script" in text(r)
+        # A bare string written as a pattern is the regex it is, not a text never found.
+        r = await c.call_tool("jharokha_act", {"op": "type", "text": "y", "until": r"typed \w$"})
+        assert "until_ms=" in text(r)
         until = {"text": "never shown", "timeout_s": 0.5}
         r = await c.call_tool("jharokha_act", {"op": "press", "keys": "enter", "until": until})
         assert r.is_error and text(r).startswith("timeout: the input was sent, but")

@@ -26,6 +26,9 @@ from jharokha.core.models import Box, Line, iou
 from jharokha.core.text import find, fold, normalize
 
 THRESHOLD = 0.5
+# An unrecognised screen is still nearest an app that scores this much: half of what
+# recognises it, above what a stray word of another app's cues adds up to.
+NEAREST = 0.25
 ELSEWHERE = 0.3
 # Windows Terminal's body is (12, 12, 12), read as low as (8, 8, 8); a browser's web
 # shell is (0, 0, 0), which a looser match would take for the terminal.
@@ -59,6 +62,14 @@ class Identity:
         own = max((s for k, s in self.scores.items() if k.split(".")[0] == self.app), default=0)
         rest = [s for k, s in self.scores.items() if k.split(".")[0] not in (self.app, GENERIC)]
         return round(own - max(rest, default=0.0), 4)
+
+    @property
+    def nearest(self) -> str | None:
+        """The app an unrecognised screen scores highest for, when that is NEAREST or more:
+        a page under a tooltip or a menu, a web app with none of a page's usual text."""
+        if self.app != GENERIC or self.runner_up is None or self.runner_up[2] < NEAREST:
+            return None
+        return self.runner_up[0]
 
 
 def _bare(s: str) -> str:
