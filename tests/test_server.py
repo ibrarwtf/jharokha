@@ -951,6 +951,92 @@ async def test_input_is_refused_when_another_window_came_forward_since_the_last_
         assert not r.is_error and any(t.startswith("typed hello") for t, _, _ in source.items)
 
 
+def with_tabs(source: FakeSource, state: dict[str, int | None]) -> None:
+    """source's frames with a dark terminal's tab strip along the top: three tabs 120 px
+    wide, the one state["tab"] names cut out of the strip in the body's colour."""
+    import numpy as np
+
+    plain = source.frame
+
+    def frame(w: Any) -> Frame:
+        f = plain(w)
+        px = np.frombuffer(f.bgra, np.uint8).reshape(f.height, f.width, 4).copy()
+        px[:80, :, :3] = 12
+        px[:38, :, :3] = 46
+        t = state["tab"]
+        if t is not None:
+            px[4:38, 10 + 120 * t : 130 + 120 * t, :3] = 12
+        return Frame(f.width, f.height, px.tobytes(), f.frame_id, f.ts)
+
+    source.frame = frame  # type: ignore[method-assign]
+
+
+async def test_input_is_refused_when_another_terminal_tab_was_selected(source):
+    state: dict[str, int | None] = {"active": 0, "tab": 1}
+    with_taskbar(source, state)
+    with_tabs(source, state)
+    async with Client(build_server(source, allow_input=True)) as c:
+        await c.call_tool("jharokha_read", {})
+        state["tab"] = 2  # the user picked another tab: the taskbar shows no change
+        r = await c.call_tool("jharokha_act", {"op": "type", "text": "hello"})
+        assert r.is_error and text(r).startswith("front_changed: the terminal's selected tab")
+        assert "since it was last read" in text(r)
+        assert "tab 1 then, tab 2 now" in text(r) and "select the tab you mean" in text(r)
+        assert not any(t.startswith("typed") for t, _, _ in source.items)
+        await c.call_tool("jharokha_status", {})
+        r = await c.call_tool("jharokha_act", {"op": "type", "text": "hello", "show": "none"})
+        assert not r.is_error
+
+
+async def test_a_terminal_brought_back_on_another_tab_is_refused(source):
+    """Away in another app, someone opens a tab in the terminal; our own click on its
+    taskbar icon brings it back on that tab, which nobody read: input is refused."""
+    state: dict[str, int | None] = {"active": 0, "tab": 0}
+    with_taskbar(source, state)
+    with_tabs(source, state)
+    click = source.click
+
+    def back(w: WindowInfo, x: int, y: int, button: str, double: bool) -> None:
+        click(w, x, y, button, double)
+        state["active"], state["tab"] = 0, 1
+
+    source.click = back  # type: ignore[method-assign]
+    async with Client(build_server(source, allow_input=True)) as c:
+        await c.call_tool("jharokha_read", {})  # the terminal on tab 0
+        state["active"] = 1
+        await c.call_tool("jharokha_status", {})  # another app in front
+        r = await c.call_tool("jharokha_act", {"op": "click", "target": [100, 395], "show": "none"})
+        assert not r.is_error
+        r = await c.call_tool("jharokha_act", {"op": "type", "text": "hello"})
+        assert r.is_error and "tab 0 then, tab 1 now" in text(r), text(r)
+        await c.call_tool("jharokha_status", {})
+        r = await c.call_tool("jharokha_act", {"op": "type", "text": "hello", "show": "none"})
+        assert not r.is_error
+
+
+async def test_a_learnt_taskbar_place_decides_expect_and_the_policy(source, monkeypatch):
+    from jharokha.core import front
+
+    monkeypatch.setattr(front, "SIGHTING_GAP_S", 0.0)
+    state: dict[str, int | None] = {"active": 0}
+    with_taskbar(source, state)
+    cat = apps.catalog(apps.parse(POLICY_APP))
+    async with Client(build_server(source, allow_input=True, catalog=cat)) as c:
+        await c.call_tool("jharokha_read", {})  # read surely as chat with the bar at icon 0
+        source.items.append(("later", 10, 300))
+        await c.call_tool("jharokha_read", {})  # twice: the place is chat's
+        source.items[0] = ("nothing to go by", 10, 10)  # the text no longer says chat
+        r = await c.call_tool("jharokha_act", {"op": "press", "keys": "enter", "expect": "chat"})
+        assert r.is_error and text(r).startswith("irreversible: enter is irreversible"), text(r)
+        r = await c.call_tool("jharokha_act", {"op": "type", "text": "x", "expect": "terminal"})
+        assert r.is_error and "the taskbar shows chat in front" in text(r)
+        assert "expect='generic'" not in text(r)
+        r = await c.call_tool("jharokha_act", {"op": "type", "text": "x", "expect": "generic"})
+        assert r.is_error and "pass expect='chat'" in text(r)
+        r = await c.call_tool("jharokha_act", {"op": "type", "text": "x", "expect": "chat"})
+        assert not r.is_error, text(r)
+
+
 async def test_our_own_input_may_change_the_front(source):
     state: dict[str, int | None] = {"active": 0}
     with_taskbar(source, state)

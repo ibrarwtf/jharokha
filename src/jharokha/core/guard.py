@@ -46,7 +46,8 @@ ANY = "any"  # expect when the app is in no definition
 # expect for the screen no definition recognises (core.apps.GENERIC, which imports this
 # module): it holds whenever nothing is recognised, at any confidence, since a generic
 # screen's confidence says how far the best app fell short, not how sure it is; and while
-# an app is recognised below EXPECT_CONFIDENCE, which is not surely that app either.
+# an app is recognised below EXPECT_CONFIDENCE, which is not surely that app either. A
+# taskbar place learnt as an app (core.front.Places) is that app, never generic.
 GENERIC = "generic"
 MODIFIERS = ("ctrl", "alt", "shift", "win")
 _ALIASES = {"return": "enter", "escape": "esc", "control": "ctrl", "del": "delete"}
@@ -56,13 +57,21 @@ ALLOW_IRREVERSIBLE = "irreversible"
 class WrongApp(RuntimeError):
     """The app in front is not the one the input was meant for."""
 
-    def __init__(self, message: str, want: str, front: str | None = None) -> None:
+    def __init__(
+        self, message: str, want: str, front: str | None = None, placed: bool = False
+    ) -> None:
         super().__init__(message)
-        self.want, self.front = want, front
+        # placed: front is the app the taskbar place names, not a reading of the text
+        self.want, self.front, self.placed = want, front, placed
 
 
 class FrontChanged(RuntimeError):
-    """Another window came to the front of the session since the caller last looked."""
+    """Another window came to the front of the session since the caller last looked, or
+    another tab of the terminal in front was selected (tab)."""
+
+    def __init__(self, message: str, tab: bool = False) -> None:
+        super().__init__(message)
+        self.tab = tab
 
 
 class Irreversible(RuntimeError):
@@ -116,6 +125,11 @@ def refusal(
     session's spot names (`session.taskbar.teams`), so a wrong_app says whether the app's
     taskbar icon is one."""
     if isinstance(e, WrongApp):
+        if e.placed and e.front == e.want:
+            return "wrong_app", (
+                f"{e}; nothing was sent. Read the screen (jharokha_status) and open that view "
+                f"in {e.want} first, or pass expect='{e.want}' if any of its screens will do."
+            )
         if e.want == GENERIC:
             how = "the app you mean"
         elif any(s.endswith(f"taskbar.{e.want}") for s in spots):
@@ -131,12 +145,19 @@ def refusal(
         )
         if e.want == GENERIC and e.front not in (GENERIC, None):
             out += f" If {e.front} is the app you mean, pass expect='{e.front}'."
-        if e.want != GENERIC and e.front in (GENERIC, e.want):
+        if e.want != GENERIC and e.front in (GENERIC, e.want) and not e.placed:
             out += (
                 " If the app in front is the one you mean and jharokha does not recognise it "
                 "surely, pass expect='generic'."
             )
         return "wrong_app", out
+    if isinstance(e, FrontChanged) and e.tab:
+        return "front_changed", (
+            f"{e}; nothing was sent. Someone or something selected another tab: read the "
+            "screen again (jharokha_status or jharokha_read) to see which tab is in front "
+            "now, and select the tab you mean first if it is not that one. Do not resend it "
+            "blindly."
+        )
     if isinstance(e, FrontChanged):
         return "front_changed", (
             f"{e}; nothing was sent. Someone or something brought another window forward: "
@@ -375,21 +396,38 @@ def check_front(
     confidence: float,
     min_confidence: float = EXPECT_CONFIDENCE,
     lead: float | None = None,
-    nearest: str | None = None,
+    known: str | None = None,
 ) -> None:
-    """Raises WrongApp unless expect ('terminal' or 'teams.chat') is what was identified in
-    front, at min_confidence or more, or below it with a lead (core.identify.Identity.lead)
-    of EXPECT_LEAD or more over every other app, or the app an unrecognised screen comes
-    nearest (core.identify.Identity.nearest): a screen that flips between an app and
-    `generic` from one look to the next takes the app's name on both. 'generic' holds while
-    nothing is recognised at min_confidence."""
+    """Raises WrongApp unless expect ('terminal' or 'teams.chat') is the app in front.
+
+    known is the app learnt at the taskbar place of the window in front (core.front.Places):
+    when given, it decides, whatever the text shows now, and a view asked for must still be
+    the one identified. Otherwise the text does: expect is what was identified, at
+    min_confidence or more, or below it with a lead (core.identify.Identity.lead) of
+    EXPECT_LEAD or more over every other app. 'generic' holds on a place known as no app,
+    while nothing is recognised at min_confidence."""
     if expect == ANY:
         return
     want_app, _, want_view = expect.partition(".")
+    if known is not None:
+        if known != want_app:
+            raise WrongApp(
+                f"expected {expect} in front, but the taskbar shows {known} in front",
+                want_app,
+                known,
+                placed=True,
+            )
+        if want_view and (app != known or view != want_view):
+            raise WrongApp(
+                f"expected {expect} in front; {known} is in front, but its screen does not "
+                f"read as {want_view} (it reads as {app} {view})",
+                want_app,
+                known,
+                placed=True,
+            )
+        return
     on = f"{app} {view}, confidence {confidence}" if app else "a lock screen or nothing known"
     if want_app == GENERIC and (app == GENERIC or (app and confidence < min_confidence)):
-        return
-    if app == GENERIC and nearest == want_app:
         return
     if app != want_app or (want_view and view != want_view):
         raise WrongApp(f"expected {expect} in front, but the screen shows {on}", want_app, app)
@@ -403,18 +441,31 @@ def check_front(
         )
 
 
-def check_still_front(seen: Front | None, now: Front | None) -> None:
+def check_still_front(seen: Front | None, now: Front | None, last_tab: int | None = None) -> None:
     """Raises FrontChanged unless the session's taskbar shows the same app in front now
     (core.front) as on the frame the caller last got a reply about, or none on both. The
     text cues behind check_front can read the same on two apps, and an agent that dropped
     expect checks nothing; the taskbar names the window without text. Without a look yet,
-    or without the taskbar on either frame, the other checks decide alone."""
-    if seen is None or now is None or now.same(seen):
+    or without the taskbar on either frame, the other checks decide alone.
+
+    A terminal whose selected tab changed counts as another window: the taskbar cannot see
+    it, and a line meant for one tab's shell runs in whatever the other tab holds. The tab
+    compared is last_tab, the one last read at the window's taskbar place (core.front.Tabs),
+    else the last look's."""
+    if seen is None or now is None:
         return
-    raise FrontChanged(
-        f"the window in front changed since the last look: the taskbar shows {_front(seen)} "
-        f"then, {_front(now)} now"
-    )
+    if not now.same(seen):
+        raise FrontChanged(
+            f"the window in front changed since the last look: the taskbar shows "
+            f"{_front(seen)} then, {_front(now)} now"
+        )
+    was = last_tab if last_tab is not None else seen.tab
+    if was is not None and now.tab is not None and now.tab != was:
+        raise FrontChanged(
+            f"the terminal's selected tab changed since it was last read: tab {was} then, "
+            f"tab {now.tab} now (counted from 0 at the left)",
+            tab=True,
+        )
 
 
 def _front(f: Front) -> str:

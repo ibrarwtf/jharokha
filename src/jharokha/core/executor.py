@@ -22,10 +22,17 @@ OnInput = Callable[[str, dict[str, Any], str], None]
 
 class SessionExecutor:
     def __init__(
-        self, session: Session, window_title: str | None = None, on_input: OnInput | None = None
+        self,
+        session: Session,
+        window_title: str | None = None,
+        on_input: OnInput | None = None,
+        placed: Callable[[Frame], str | None] | None = None,
     ) -> None:
         self.session, self.title = session, window_title
         self.on_input = on_input
+        # the app learnt at the taskbar place in front of a frame (the server's
+        # core.front.Places), which decides the app in front over the text
+        self.placed = placed
         self._frame_seen: Frame | None = None
         self._snap: Snapshot | None = None
         self._glanced: Snapshot | None = None  # a fast read: Windows OCR's text only
@@ -91,7 +98,7 @@ class SessionExecutor:
                 info=info,
                 frame=frame,
                 lead=ident.lead,
-                nearest=ident.nearest,
+                known=self.placed(frame) if self.placed else None,
             )
         if fast:
             self._glanced = snap

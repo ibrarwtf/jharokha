@@ -106,6 +106,8 @@ class Session:
         self.screen, self.catalog = screen, catalog
         self.capture = capture
         self.last: Where | None = None  # the frame identified last, so a call does it once
+        # Told of every frame identified: the server learns taskbar places from them.
+        self.identified: Callable[[Frame, Identity], None] | None = None
         # A grid calibrated from the pixels, per app, view, region, window size and box, kept
         # once it was measured on three rows of text or more; and the last read of each, so
         # only rows whose pixels changed are read again.
@@ -177,6 +179,8 @@ class Session:
         )
         self.last = Where(frame, ident, found, lines, partial)
         self.last._bar = bar
+        if self.identified is not None:
+            self.identified(frame, ident)
         if self.capture is not None and self.capture.enabled:
             self.capture.save(frame, ident, lines, self._placed(self.last), partial)
         return self.last

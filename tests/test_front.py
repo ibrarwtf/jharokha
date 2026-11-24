@@ -109,3 +109,111 @@ def test_same_front_is_the_same_icon_or_none_on_both():
     assert not a.same(front.Front("top", 50, 355, 20))  # the next icon
     assert not a.same(front.Front("top", 50, None, 8))  # nothing in front any more
     assert front.Front("top", 50, None, 8).same(front.Front("bottom", 870, None, 5))
+
+
+STRIP_RGB, BODY_RGB, TITLE = (46, 46, 46), (12, 12, 12), (220, 220, 220)
+
+
+def terminal(n: int, selected: int, width: int = 200, top: int = 0) -> np.ndarray:
+    """RGB pixels: a dark terminal under a taskbar `top` px high, n tabs of width from x =
+    10 in a 38 px strip, the selected one cut out in the body's colour; every tab gets a
+    light title and a close glyph."""
+    px = np.zeros((H, W, 3), np.uint8)
+    px[:] = BG
+    px[top:] = BODY_RGB
+    px[top : top + 38] = STRIP_RGB
+    for i in range(n):
+        x0 = 10 + i * width
+        if i == selected:
+            px[top + 4 : top + 38, x0 : x0 + width] = BODY_RGB
+        px[top + 14 : top + 24, x0 + 40 : x0 + 40 + width // 3] = TITLE
+        px[top + 14 : top + 24, x0 + width - 24 : x0 + width - 16] = TITLE
+    return px
+
+
+@pytest.mark.parametrize("top", [0, 58])
+def test_the_selected_terminal_tab_is_counted_from_the_left(top):
+    assert front.tab(frame(terminal(1, 0, width=300, top=top))) == 0
+    assert front.tab(frame(terminal(4, 2, top=top))) == 2
+    # tabs narrowing as more open keep their count
+    assert front.tab(frame(terminal(8, 2, width=110, top=top))) == 2
+
+
+def test_a_retitled_tab_is_the_same_tab():
+    px = terminal(3, 1)
+    px[14:24, 250:400] = TITLE  # a longer title on the selected tab
+    assert front.tab(frame(px)) == 1
+
+
+def test_no_terminal_strip_is_no_tab():
+    px = np.zeros((H, W, 3), np.uint8)
+    px[:] = APP
+    assert front.tab(frame(px)) is None
+    # the terminal's colours without a tab cut out of the strip
+    px[:] = BODY_RGB
+    px[:38] = STRIP_RGB
+    assert front.tab(frame(px)) is None
+
+
+def test_the_tab_rides_on_the_front_and_only_a_seen_tab_counts():
+    px = terminal(3, 1, top=0)
+    px[H - 58 :] = paint("bottom", LARGE, [1, 2], active=3)[H - 58 :]
+    f = front.find(frame(px))
+    assert f is not None and f.x is not None and f.tab == 1
+    a = front.Front("top", 50, 300, 20, tab=1)
+    assert a.same_tab(front.Front("top", 50, 300, 20, tab=1))
+    assert not a.same_tab(front.Front("top", 50, 300, 20, tab=2))
+    assert a.same_tab(front.Front("top", 50, 300, 20))  # the strip hidden on one frame
+
+
+def bar(x: int | None, width: int = 20, row: int = 870, tab: int | None = None) -> front.Front:
+    return front.Front("bottom", row, x, width, tab)
+
+
+def test_a_taskbar_place_is_learnt_from_two_sure_readings_apart():
+    p = front.Places()
+    p.learn(bar(300), "teams", 0.9, 0.0)
+    assert p.app(bar(300)) is None  # once is not enough: a dialog reads as the app behind
+    p.learn(bar(304), "teams", 0.9, 2.0)
+    assert p.app(bar(300)) is None  # nor twice within moments
+    p.learn(bar(302), "teams", 0.9, 12.0)
+    assert p.app(bar(306)) == "teams" and p.app(bar(355)) is None
+    # unsure, generic and lock-screen readings teach nothing and forget nothing
+    for app, conf in (("browser", 0.5), ("generic", 0.9), (None, 1.0)):
+        p.learn(bar(300), app, conf, 30.0)
+    assert p.app(bar(300)) == "teams"
+
+
+def test_a_sure_reading_of_another_app_at_a_place_forgets_every_place():
+    p = front.Places()
+    for t in (0.0, 20.0):
+        p.learn(bar(300), "teams", 0.9, t)
+        p.learn(bar(200), "terminal", 0.9, t)
+    assert p.app(bar(200)) == "terminal"
+    p.learn(bar(300), "browser", 0.9, 40.0)  # icons shifted, or a pop-out over a page
+    assert p.app(bar(300)) is None and p.app(bar(200)) is None
+    p.learn(bar(300), "teams", 0.9, 45.0)  # another app between sightings starts over
+    p.learn(bar(300), "browser", 0.9, 60.0)
+    assert p.app(bar(300)) is None
+
+
+def test_a_moved_or_rescaled_taskbar_forgets_its_places():
+    p = front.Places()
+    for t in (0.0, 20.0):
+        p.learn(bar(300), "teams", 0.9, t)
+    p.learn(bar(None, width=8), "teams", 0.9, 30.0)  # no bar: a dot's width, no scale
+    assert p.app(bar(300)) == "teams"
+    assert p.app(bar(300, width=12)) is None  # the smaller scale: other places
+    p.learn(bar(300, width=12), "outlook", 0.9, 40.0)
+    assert p.app(bar(300)) is None
+
+
+def test_the_tab_last_read_at_a_place_is_kept_per_place():
+    t = front.Tabs()
+    t.note(bar(200, tab=0))
+    t.note(bar(300))  # no tab seen there
+    assert t.last(bar(204)) == 0 and t.last(bar(300)) is None
+    t.note(bar(198, tab=2))
+    assert t.last(bar(200)) == 2
+    t.note(bar(200, width=12, tab=1))  # the taskbar at another scale
+    assert t.last(bar(200)) is None and t.last(bar(200, width=12)) == 1

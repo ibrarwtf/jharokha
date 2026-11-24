@@ -14,6 +14,7 @@ from jharokha.core.guard import (
     MOVE_SLACK_PX,
     WM_MOUSEMOVE,
     Activity,
+    FrontChanged,
     Holder,
     InputLeased,
     Irreversible,
@@ -24,6 +25,7 @@ from jharokha.core.guard import (
     check_front,
     check_keys,
     check_lease,
+    check_still_front,
     check_user_idle,
     chords_of,
     combo_key,
@@ -297,16 +299,35 @@ def test_front_app_must_be_the_expected_one_and_sure():
         check_front("teams", None, None, 1.0)
 
 
-def test_an_unrecognised_screen_takes_the_name_of_the_app_it_comes_nearest():
-    """A page under a tooltip reads as generic on one look and as the browser on the next:
-    the browser's name holds on both, and no other app's does."""
-    check_front("browser", "generic", "screen", 0.69, nearest="browser")
-    check_front("browser.page", "generic", "screen", 0.69, nearest="browser")
-    check_front("generic", "generic", "screen", 0.69, nearest="browser")
-    with pytest.raises(WrongApp, match="screen shows generic screen"):
-        check_front("teams", "generic", "screen", 0.69, nearest="browser")
+def test_a_known_taskbar_place_decides_the_app_whatever_the_text_says():
+    """A place on the taskbar learnt as an app is that app: a page under a tooltip, a
+    cleared terminal or a web app without page text are still it, and no other app is."""
+    check_front("browser", "generic", "screen", 0.69, known="browser")
+    check_front("terminal", "terminal", "shell", 0.2, known="terminal")
+    check_front("browser.page", "browser", "page", 0.4, known="browser")
+    with pytest.raises(WrongApp, match="the taskbar shows browser in front") as e:
+        check_front("teams", "teams", "chat", 1.0, known="browser")  # a dialog's text
+    assert e.value.front == "browser" and e.value.placed
     with pytest.raises(WrongApp):
-        check_front("browser", "generic", "screen", 0.89)
+        check_front("generic", "generic", "screen", 0.9, known="browser")
+    with pytest.raises(WrongApp, match="does not read as calendar") as e:
+        check_front("outlook.calendar", "outlook", "mail", 1.0, known="outlook")
+    code, msg = refusal(e.value)
+    assert code == "wrong_app" and "expect='outlook'" in msg and "Bring" not in msg
+    # unknown places fall back to the text, and an unrecognised screen is no app's
+    with pytest.raises(WrongApp, match="screen shows generic screen"):
+        check_front("browser", "generic", "screen", 0.69)
+
+
+def test_a_refusal_by_place_names_the_app_in_front_and_no_step_that_cannot_work():
+    with pytest.raises(WrongApp) as e:
+        check_front("terminal", "terminal", "shell", 0.9, known="teams")
+    code, msg = refusal(e.value, ["session.taskbar.terminal"])
+    assert code == "wrong_app" and "teams in front" in msg
+    assert "{'spot': 'taskbar.terminal'}" in msg and "expect='generic'" not in msg
+    with pytest.raises(WrongApp) as e:
+        check_front("generic", "generic", "screen", 0.9, known="teams")
+    assert "expect='teams'" in refusal(e.value)[1]
 
 
 def test_an_app_far_ahead_of_every_other_holds_below_the_confidence():
@@ -325,6 +346,25 @@ def test_an_app_far_ahead_of_every_other_holds_below_the_confidence():
         check_front("generic", None, None, 0.3)  # a lock screen is no generic app
     code, msg = refusal(WrongApp("x", "terminal", "terminal"))
     assert code == "wrong_app" and "expect='generic'" in msg
+
+
+def test_a_terminal_tab_changed_since_it_was_read_is_a_change_of_window():
+    from jharokha.core.front import Front
+
+    seen = Front("bottom", 870, 200, 20, tab=0)
+    check_still_front(seen, Front("bottom", 870, 204, 20, tab=0))
+    check_still_front(seen, Front("bottom", 870, 204, 20))  # the strip hidden now
+    with pytest.raises(FrontChanged, match="tab 0 then, tab 1 now") as e:
+        check_still_front(seen, Front("bottom", 870, 200, 20, tab=1))
+    code, msg = refusal(e.value)
+    assert code == "front_changed" and "another tab" in msg and "jharokha_status" in msg
+    # the last look after a taskbar switch showed tab 1, but tab 0 was the one read there
+    now = Front("bottom", 870, 200, 20, tab=1)
+    with pytest.raises(FrontChanged, match="tab 0 then"):
+        check_still_front(now, now, last_tab=0)
+    check_still_front(seen, now, last_tab=1)
+    with pytest.raises(FrontChanged, match="window in front changed"):
+        check_still_front(seen, Front("bottom", 870, 300, 20, tab=0), last_tab=0)
 
 
 def test_every_refusal_has_a_code_and_a_next_step():

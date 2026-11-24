@@ -491,7 +491,7 @@ class Snapshot:
     info: dict[str, RegionInfo] = field(default_factory=dict)
     frame: Frame | None = None  # the pixels read, for a thread's bubbles
     lead: float | None = None  # core.identify.Identity.lead
-    nearest: str | None = None  # core.identify.Identity.nearest
+    known: str | None = None  # the app learnt at the taskbar place in front (core.front.Places)
 
 
 class Executor(Protocol):
@@ -825,15 +825,15 @@ class Runner:
         want = app or self.action.app
         if snap.locked:
             raise _Refuse("locked", "the session is locked; nothing was sent")
-        if want == guard.ANY or (snap.app == GENERIC and self._last == want):
+        if want == guard.ANY or (snap.known is None and snap.app == GENERIC and self._last == want):
             return
         try:
             guard.check_front(
-                want, snap.app, snap.view, snap.confidence, lead=snap.lead, nearest=snap.nearest
+                want, snap.app, snap.view, snap.confidence, lead=snap.lead, known=snap.known
             )
         except guard.WrongApp as e:
             refusal = guard.refusal(e, snap.spots)
-            if snap.app not in (want, GENERIC, None):
+            if e.placed or snap.app not in (want, GENERIC, None):
                 raise _Refuse(*refusal) from None
             # The app itself, or nothing, read with too little confidence: a view redrawing
             # after the step before (a chat opening). Wait for it to read as itself again.
@@ -842,19 +842,17 @@ class Runner:
                 self.ex.settle()
                 s = self._look()
                 try:
-                    guard.check_front(
-                        want, s.app, s.view, s.confidence, lead=s.lead, nearest=s.nearest
-                    )
+                    guard.check_front(want, s.app, s.view, s.confidence, lead=s.lead, known=s.known)
                     return
-                except guard.WrongApp:
-                    if s.app not in (want, GENERIC, None):
+                except guard.WrongApp as again:
+                    if again.placed or s.app not in (want, GENERIC, None):
                         break
             raise _Refuse(*refusal) from None
 
     def _keys(self, snap: Snapshot, chords: list[str]) -> None:
         """core.guard.check_keys under the policy of the app in front: a key it calls
         irreversible needs a call that allows irreversible steps."""
-        policy = self.policies.get(snap.app or "", Policy())
+        policy = self.policies.get(snap.known or snap.app or "", Policy())
         try:
             guard.check_keys(policy, chords, self.allow, f"{snap.app}.{snap.view}")
         except guard.Irreversible as e:
@@ -911,7 +909,9 @@ class Runner:
         text = str(p["text"]).replace("\r\n", "\n").replace("\r", "\n")
         snap = self._look()
         self._guard(snap)
-        newline = _newline(s, self.action, self.policies.get(snap.app or "", Policy()))
+        newline = _newline(
+            s, self.action, self.policies.get(snap.known or snap.app or "", Policy())
+        )
         if "target" in p:
             hit = self._target(snap, p["target"])
             self.ex.click(*hit.center)

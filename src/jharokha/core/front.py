@@ -13,10 +13,13 @@ is sent."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from typing import Any
 
 import numpy as np
 
+from jharokha.core.guard import EXPECT_CONFIDENCE, GENERIC
 from jharokha.core.models import Frame
 
 STRIP = 0.07  # of the height, at least 72 px: the edge strips a taskbar can be in
@@ -29,17 +32,40 @@ SPAN = 2  # px a mark's ends may move from one of its rows to the next
 BLUE_OVER_RED, BLUE_OVER_GREEN, BLUE_MIN = 80, 30, 140
 PLAIN = 40  # the most a channel varies along the taskbar's plain colour beside a mark
 GREY_SPREAD, GREY_LEVEL = 24, (50, 175)  # a dot's channels differ this little, within these
+SCALE_W = 15  # px: bars wider than this are the larger taskbar scale's
+
+# A place on the taskbar is learnt as an app after this many sure readings there, this far
+# apart: a dialog over another app's window reads as that app for as long as it is open,
+# often over several frames a second or two apart.
+SIGHTINGS, SIGHTING_GAP_S = 2, 10.0
+
+# Windows Terminal's dark theme: the tab strip one dark grey ((46, 46, 46), darker while the
+# window is not active) and, cut out of it, the selected tab in the body's colour ((12, 12,
+# 12), as low as 8): both measured on the frame rather than fixed.
+TAB_AREA = 0.2  # of the height: the strip sits at the top, under a taskbar there
+TAB_GREY = (20, 70)  # the strip's grey
+TAB_SAME = 3  # how far one row's typical grey may stray from the strip's
+TAB_STEP = 12  # the least the body is darker than the strip
+TAB_BODY_MAX = 24
+TAB_TOL = 6
+TAB_H = (20, 60)  # px: the strip's rows at the scales seen
+TAB_MIN_W = 40  # px: the narrowest a tab gets before the terminal scrolls them
+TAB_MARGIN = 24  # px: the most the first tab starts from the strip's left edge
+TAB_FILL = 0.6  # of the cut-out in the body's colour
 
 
 @dataclass(frozen=True)
 class Front:
     """The taskbar's marks on a frame. x is the bar's centre, None when no app is in front
-    (focus is outside the session's windows, or the app in front flashes for attention)."""
+    (focus is outside the session's windows, or the app in front flashes for attention).
+    tab is the selected tab of a dark Windows Terminal on the frame (see `tab`), None when
+    none is seen."""
 
     side: str  # "top" or "bottom"
     row: int  # y of the marks' centre
     x: int | None
     width: int  # the bar's width, or the widest dot's: the scale the marks are drawn at
+    tab: int | None = None
 
     def same(self, other: Front) -> bool:
         """Whether two frames have the same window in front: the bar under the same icon,
@@ -49,6 +75,11 @@ class Front:
         if self.x is None or other.x is None:
             return self.x is None and other.x is None
         return abs(self.x - other.x) <= max(self.width, other.width)
+
+    def same_tab(self, other: Front) -> bool:
+        """Whether a terminal shows the same tab selected on both frames; a frame where no
+        tab is seen (a dialog over the strip) does not count as a change."""
+        return self.tab is None or other.tab is None or self.tab == other.tab
 
 
 @dataclass(frozen=True)
@@ -169,11 +200,188 @@ def _in_strip(strip: np.ndarray, side: str, y0: int) -> tuple[int, Front | None]
     return len(row) + 2, Front(side, cy, (bar.x0 + bar.x1) // 2, bar.w)
 
 
+class Places:
+    """Which app each place on the taskbar is, learnt over a server run: a place on the
+    taskbar is an app, so once a frame read surely as an app by its text had the bar there,
+    the bar there names that app on any later frame, whatever its text shows (a cleared
+    terminal, a page under a tooltip, a web app with no page text).
+
+    The text misreads in one way that matters here: a small window in front (a dialog, a
+    task list, a pop-out) over a big one of another app reads as the app behind. So a place
+    is learnt only after SIGHTINGS sure readings of the same app there, SIGHTING_GAP_S
+    apart, with no sure reading of another app in between; a remembered place read surely
+    as another app forgets every place (icons shift together), and so does a taskbar that
+    moved or changed scale. Forgetting is the safe side: the text decides again."""
+
+    def __init__(self) -> None:
+        self._layout: tuple[str, int, bool] | None = None
+        self._known: dict[int, tuple[str, int]] = {}  # bar x -> app, bar width
+        # places read surely but not learnt yet: x -> app, bar width, sightings, last one's time
+        self._seen: dict[int, tuple[str, int, int, float]] = {}
+
+    @staticmethod
+    def _key(f: Front) -> tuple[str, int, bool]:
+        # On a taskbar at the top the marks' row is the same at both scales: the bar's
+        # width tells them apart.
+        return (f.side, f.row, f.width > SCALE_W)
+
+    @staticmethod
+    def _at(table: Mapping[int, tuple[Any, ...]], x: int, width: int) -> int | None:
+        """The place in table under the same icon as a bar at x (Front.same's test)."""
+        return next((k for k, v in table.items() if abs(k - x) <= max(width, v[1])), None)
+
+    def app(self, f: Front | None) -> str | None:
+        """The app learnt at the bar's place on f; None when the place is not known yet."""
+        if f is None or f.x is None or self._key(f) != self._layout:
+            return None
+        k = self._at(self._known, f.x, f.width)
+        return None if k is None else self._known[k][0]
+
+    def learn(self, f: Front | None, app: str | None, confidence: float, now: float) -> None:
+        """One frame's evidence: its front, the app its text names and how surely, at now
+        (seconds, monotonic)."""
+        if f is None or f.x is None:
+            return  # without a bar the width is a dot's, which says nothing of the scale
+        if self._key(f) != self._layout:
+            self._layout, self._known, self._seen = self._key(f), {}, {}
+        if app is None or app == GENERIC or confidence < EXPECT_CONFIDENCE:
+            return
+        k = self._at(self._known, f.x, f.width)
+        if k is not None:
+            if self._known[k][0] == app:
+                return
+            self._known, self._seen = {}, {}
+        k = self._at(self._seen, f.x, f.width)
+        if k is None or self._seen[k][0] != app:
+            if k is not None:
+                del self._seen[k]
+            k, self._seen[f.x] = f.x, (app, f.width, 1, now)
+        elif now - self._seen[k][3] >= SIGHTING_GAP_S:
+            self._seen[k] = (app, f.width, self._seen[k][2] + 1, now)
+        if self._seen[k][2] >= SIGHTINGS:
+            self._known[k] = (app, self._seen.pop(k)[1])
+
+
+class Tabs:
+    """The terminal tab last read at each taskbar place, for the input guard: a terminal
+    brought back to the front shows whichever tab was selected in it meanwhile (another
+    one opened, or picked by someone else), not the one jharokha last read there. Noted
+    from frames jharokha read and from its own looks after input that kept the window in
+    front (a click on a tab is ours to make); a taskbar switch teaches nothing, so the tab
+    it brings back is checked. Forgotten when the taskbar moves or changes scale."""
+
+    def __init__(self) -> None:
+        self._layout: tuple[str, int, bool] | None = None
+        self._tabs: dict[int, tuple[int, int]] = {}  # bar x -> tab, bar width
+
+    def note(self, f: Front | None) -> None:
+        if f is None or f.x is None:
+            return
+        key = Places._key(f)
+        if key != self._layout:
+            self._layout, self._tabs = key, {}
+        if f.tab is None:
+            return
+        k = Places._at(self._tabs, f.x, f.width)
+        if k is not None:
+            del self._tabs[k]
+        self._tabs[f.x] = (f.tab, f.width)
+
+    def last(self, f: Front | None) -> int | None:
+        """The tab last read at the bar's place on f; None when none was."""
+        if f is None or f.x is None or Places._key(f) != self._layout:
+            return None
+        k = Places._at(self._tabs, f.x, f.width)
+        return None if k is None else self._tabs[k][0]
+
+
 def find(frame: Frame) -> Front | None:
-    """The marks on the session's taskbar, at the top or the bottom of the frame; None when
-    neither edge shows them (the taskbar hidden, covered, or no app running)."""
+    """The marks on the session's taskbar, at the top or the bottom of the frame, and the
+    terminal tab selected (`tab`); None when neither edge shows marks (the taskbar hidden,
+    covered, or no app running)."""
     a = np.frombuffer(frame.bgra, np.uint8).reshape(frame.height, frame.width, 4)
     n = min(frame.height // 2, max(72, int(frame.height * STRIP)))
     bottom = _in_strip(a[frame.height - n :, :, :3], "bottom", frame.height - n)
     top = _in_strip(a[:n, :, :3], "top", 0)
-    return max(bottom, top, key=lambda sf: sf[0])[1]  # a tie goes to the bottom, Windows' place
+    f = max(bottom, top, key=lambda sf: sf[0])[1]  # a tie goes to the bottom, Windows' place
+    return None if f is None else replace(f, tab=_tab(a[:, :, :3]))
+
+
+def tab(frame: Frame) -> int | None:
+    """The selected tab of a Windows Terminal in the dark theme near the top of the frame,
+    counted from 0 at the left; None when no such tab strip is seen.
+
+    The strip is one colour and the selected tab is cut out of it in the body's colour, so
+    it is found from the pixels alone, whatever its title says. Tabs are equally wide (the
+    terminal's default), so the tab's left edge over its width counts the tabs before it:
+    a title that changes moves nothing, and tabs narrowing as more open keep their count."""
+    a = np.frombuffer(frame.bgra, np.uint8).reshape(frame.height, frame.width, 4)
+    return _tab(a[:, :, :3])
+
+
+def _strip(grey: np.ndarray) -> tuple[int, int, float, float] | None:
+    """The tab strip in the rows' typical greys (grey: each row's commonest): the first run of
+    TAB_H rows of one dark grey with the body, darker still, right under it; its first and
+    last row, its grey and the body's."""
+    y, n = 0, len(grey)
+    while y < n:
+        g = grey[y]
+        end = y
+        while end + 1 < n and abs(grey[end + 1] - g) <= TAB_SAME:
+            end += 1
+        under = grey[end + 3] if end + 3 < n else None
+        if (
+            TAB_GREY[0] <= g <= TAB_GREY[1]
+            and TAB_H[0] <= end - y + 1 <= TAB_H[1]
+            and under is not None
+            and under <= min(TAB_BODY_MAX, g - TAB_STEP)
+        ):
+            return y, end, float(g), float(under)
+        y = end + 1
+    return None
+
+
+def _tab(px: np.ndarray) -> int | None:
+    span = _tab_span(px)
+    if span is None:
+        return None
+    x0, x1 = span
+    k = round(x0 / (x1 - x0))
+    # equal tabs from a small margin at the left: a cut-out elsewhere is no tab (a pop-up
+    # over the strip leaves a piece of the selected one)
+    return k if 0 <= x0 - k * (x1 - x0) <= TAB_MARGIN else None
+
+
+def _tab_span(px: np.ndarray) -> tuple[int, int] | None:
+    """The selected tab's columns, x1 exclusive."""
+    h, w = px.shape[:2]
+    top = px[: max(1, int(h * TAB_AREA))]
+    # each row's commonest grey: the strip's on its rows, a wide selected tab, or one the
+    # mouse is over, aside (every fourth pixel is plenty, and quick)
+    levels = top[:, ::4].sum(axis=2, dtype=np.int64) // 3
+    found_strip = _strip(np.array([np.bincount(r).argmax() for r in levels], float))
+    if found_strip is None:
+        return None
+    y0, y1, strip_g, body_g = found_strip
+    c = top[y0 : y1 + 4].astype(np.int16)
+    grey = c.mean(axis=2)
+    # the body's colour: grey, within a few levels of the body under the strip
+    body = (np.abs(grey - body_g) <= TAB_TOL) & (c.max(axis=2) - c.min(axis=2) <= TAB_TOL)
+    between = (grey >= body_g + TAB_STEP / 2) & (grey <= strip_g + TAB_SAME)
+    last = y1 - y0  # the strip's last row, in c
+    y = last - 4  # under the titles, above the strip's lower edge
+    d = np.diff(np.concatenate([[0], body[y].astype(np.int8), [0]]))
+    found = []
+    for x0, x1 in zip(np.nonzero(d == 1)[0].tolist(), np.nonzero(d == -1)[0].tolist(), strict=True):
+        if x1 - x0 < TAB_MIN_W:
+            continue
+        # the strip beside it, or a tab the mouse is over (between the two greys), two
+        # pixels of smoothing allowed, or the frame's edge; not a pop-up over the strip
+        left = x0 < 3 or bool(between[y, max(0, x0 - 4) : x0].any())
+        right = x1 > w - 3 or bool(between[y, x1 : x1 + 4].any())
+        # cut out to near the strip's top, title and icon aside, and open into the body
+        fill = float(body[8 : y + 1, x0 + 6 : x1 - 6].mean())
+        open_below = float(body[last + 3, x0:x1].mean()) >= TAB_FILL
+        if left and right and fill >= TAB_FILL and open_below:
+            found.append((x0, x1))
+    return found[0] if len(found) == 1 else None
