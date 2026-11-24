@@ -22,7 +22,7 @@ class ScreenError(Exception):
     """code is one of: not_windows, window_not_found, minimized, locked, no_frames,
     ocr_unavailable, region_out_of_bounds, timeout, covered, not_foreground, bad_key,
     verify_unavailable, clipboard_busy, bad_prompt, bad_argument; refusals of input, where
-    nothing was sent: wrong_app, irreversible, input_leased, user_active."""
+    nothing was sent: wrong_app, front_changed, irreversible, input_leased, user_active."""
 
     def __init__(self, code: str, message: str, sent: int | None = None) -> None:
         super().__init__(f"{code}: {message}")
@@ -97,6 +97,7 @@ class Screen:
     def __init__(self, source: Source) -> None:
         self.source = source
         self.cache = FrameCache()
+        self.last: Frame | None = None  # the latest frame, for what a tool's reply was about
 
     def window(self, window_title: str | None) -> WindowInfo:
         w = self.source.window(window_title)
@@ -122,6 +123,7 @@ class Screen:
             raise ScreenError(
                 "no_frames", f"'{w.title}' rendered black; the session may be disconnected."
             )
+        self.last = frame
         return w, frame
 
     def settle(

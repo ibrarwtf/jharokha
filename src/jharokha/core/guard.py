@@ -10,9 +10,12 @@ import re
 import time
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from jharokha.core.models import Point
+
+if TYPE_CHECKING:
+    from jharokha.core.front import Front  # numpy: the server starts without it
 
 Rect = tuple[
     int, int, int, int
@@ -56,6 +59,10 @@ class WrongApp(RuntimeError):
     def __init__(self, message: str, want: str, front: str | None = None) -> None:
         super().__init__(message)
         self.want, self.front = want, front
+
+
+class FrontChanged(RuntimeError):
+    """Another window came to the front of the session since the caller last looked."""
 
 
 class Irreversible(RuntimeError):
@@ -102,7 +109,8 @@ class TypingInterrupted(UserActive):
 
 
 def refusal(
-    e: WrongApp | Irreversible | InputLeased | UserActive, spots: Collection[str] = ()
+    e: WrongApp | FrontChanged | Irreversible | InputLeased | UserActive,
+    spots: Collection[str] = (),
 ) -> tuple[str, str]:
     """The error code and message, with what to do next, for a refused input. spots are the
     session's spot names (`session.taskbar.teams`), so a wrong_app says whether the app's
@@ -129,6 +137,12 @@ def refusal(
                 "surely, pass expect='generic'."
             )
         return "wrong_app", out
+    if isinstance(e, FrontChanged):
+        return "front_changed", (
+            f"{e}; nothing was sent. Someone or something brought another window forward: "
+            "read the screen again (jharokha_status or jharokha_read) to see what is in "
+            "front now, then retry if the input still fits. Do not resend it blindly."
+        )
     if isinstance(e, Irreversible):
         return "irreversible", (
             f"{e}; nothing was sent. Read the screen to be sure what it would send or submit; "
@@ -387,6 +401,24 @@ def check_front(
             want_app,
             app,
         )
+
+
+def check_still_front(seen: Front | None, now: Front | None) -> None:
+    """Raises FrontChanged unless the session's taskbar shows the same app in front now
+    (core.front) as on the frame the caller last got a reply about, or none on both. The
+    text cues behind check_front can read the same on two apps, and an agent that dropped
+    expect checks nothing; the taskbar names the window without text. Without a look yet,
+    or without the taskbar on either frame, the other checks decide alone."""
+    if seen is None or now is None or now.same(seen):
+        return
+    raise FrontChanged(
+        f"the window in front changed since the last look: the taskbar shows {_front(seen)} "
+        f"then, {_front(now)} now"
+    )
+
+
+def _front(f: Front) -> str:
+    return "no app in front" if f.x is None else f"the app at x={f.x} in front"
 
 
 Step = tuple[str, str]  # ("type" | "paste" | "press", text or chord)

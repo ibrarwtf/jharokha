@@ -9,7 +9,7 @@ from mcp import Client
 from mcp.types import TextContent
 
 from jharokha.core import apps
-from jharokha.core.models import Frame
+from jharokha.core.models import Frame, WindowInfo
 from jharokha.core.screen import ScreenError
 from jharokha.server import build_server
 
@@ -904,3 +904,80 @@ async def test_icons_are_listed_and_clicked_as_elements_while_they_stay(source):
         at["xy"] = (500, 300)  # the screen changed: E<n> is not clicked somewhere else
         r = await c.call_tool("jharokha_act", {"op": "click", "target": {"element": n}})
         assert r.is_error and "not there any more" in text(r)
+
+
+def with_taskbar(source: FakeSource, state: dict[str, int | None]) -> None:
+    """source's frames with a taskbar along the bottom: three running apps marked by dots,
+    and a bar under the one state["active"] names (None: no app in front)."""
+    import numpy as np
+
+    plain = source.frame
+
+    def frame(w: Any) -> Frame:
+        f = plain(w)
+        px = np.frombuffer(f.bgra, np.uint8).reshape(f.height, f.width, 4).copy()
+        px[f.height - 58 :, :, :3] = 238
+        for i in range(4):
+            cx = 100 + 55 * i
+            if i == state["active"]:
+                px[f.height - 12 : f.height - 8, cx - 10 : cx + 10, :3] = (212, 120, 0)  # BGR
+            else:
+                px[f.height - 12 : f.height - 8, cx - 4 : cx + 4, :3] = 132
+        return Frame(f.width, f.height, px.tobytes(), f.frame_id, f.ts)
+
+    source.frame = frame  # type: ignore[method-assign]
+
+
+async def test_input_is_refused_when_another_window_came_forward_since_the_last_look(source):
+    state: dict[str, int | None] = {"active": 0}
+    with_taskbar(source, state)
+    async with Client(build_server(source, allow_input=True)) as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+        assert "front_changed" in (tools["jharokha_act"].description or "")
+        await c.call_tool("jharokha_read", {})
+        state["active"] = 1  # the user brought another app forward
+        for args in ({"op": "type", "text": "hello"}, {"op": "click", "target": [20, 30]}):
+            r = await c.call_tool("jharokha_act", args)
+            assert r.is_error and text(r).startswith("front_changed: the window in front changed")
+            assert "jharokha_status" in text(r)
+        r = await c.call_tool("jharokha_act", {"op": "type", "text": "hello"})
+        assert r.is_error and text(r).startswith("front_changed")  # a blind retry: no look
+        state["active"] = None  # focus nowhere in the session is a change too
+        r = await c.call_tool("jharokha_do", {"action": "terminal.setup"})
+        assert r.is_error and text(r).startswith("front_changed")
+        assert not any(t.startswith(("typed", "clicked", "pasted")) for t, _, _ in source.items)
+        await c.call_tool("jharokha_status", {})  # a look: the retry fits what was seen
+        r = await c.call_tool("jharokha_act", {"op": "type", "text": "hello", "show": "none"})
+        assert not r.is_error and any(t.startswith("typed hello") for t, _, _ in source.items)
+
+
+async def test_our_own_input_may_change_the_front(source):
+    state: dict[str, int | None] = {"active": 0}
+    with_taskbar(source, state)
+    click = source.click
+
+    def switch(w: WindowInfo, x: int, y: int, button: str, double: bool) -> None:
+        click(w, x, y, button, double)
+        if y > 342:  # an icon on the taskbar
+            state["active"] = (x - 73) // 55
+
+    source.click = switch  # type: ignore[method-assign]
+    async with Client(build_server(source, allow_input=True)) as c:
+        await c.call_tool("jharokha_read", {})
+        r = await c.call_tool("jharokha_act", {"op": "click", "target": [210, 380], "show": "none"})
+        assert not r.is_error and state["active"] == 2
+        r = await c.call_tool("jharokha_act", {"op": "type", "text": "hello", "show": "none"})
+        assert not r.is_error
+
+
+async def test_the_front_is_not_checked_without_a_look_or_a_taskbar(source):
+    state: dict[str, int | None] = {"active": 0}
+    async with Client(build_server(source, allow_input=True)) as c:
+        await c.call_tool("jharokha_read", {})  # no taskbar on this screen
+        with_taskbar(source, state)
+        r = await c.call_tool("jharokha_act", {"op": "type", "text": "a", "show": "none"})
+        assert not r.is_error
+    state["active"] = 1
+    async with Client(build_server(source, allow_input=True)) as c:  # no look yet
+        r = await c.call_tool("jharokha_act", {"op": "type", "text": "b", "show": "none"})
+        assert not r.is_error
