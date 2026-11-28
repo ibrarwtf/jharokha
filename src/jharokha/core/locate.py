@@ -30,7 +30,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
 from jharokha.core import readers
-from jharokha.core.models import Box, Line, Point, Word, inside, rows, union
+from jharokha.core.models import Box, Frame, Line, Point, Word, inside, rows, union
 from jharokha.core.people import People, lists
 from jharokha.core.text import clean, find, fold, unaccented
 
@@ -207,13 +207,14 @@ def locate(
     info: Mapping[str, RegionInfo] | None = None,
     people: People | None = None,
     icons: Sequence[Box] = (),
+    frame: Frame | None = None,
 ) -> Hit | Miss:
     """loc on this screen. lines are the whole screen's; regions are the placed named
     regions of the view on screen and the session (full names, `teams.list`, or the short
     ones the caller resolved), info how each reads as items (text blocks when not given);
     spots the session's spots and the front app's, in pixels; people the map a name's id
     is looked up in; icons the boxes of the screen's icons in reading order, for an icon
-    locator."""
+    locator; frame the screen's pixels, for a thread's bubbles when an item is counted."""
     if loc.spot:
         p = spots.get(loc.spot) or spots.get(f"session.{loc.spot}")
         if p is None:
@@ -300,7 +301,7 @@ def locate(
     assert loc.region
     if loc.nth is not None:
         reg = (info or {}).get(loc.region, RegionInfo())
-        its = readers.items(reg.reader, pool, bounds, reg.kind, reg.inner)
+        its = readers.items(reg.reader, pool, bounds, reg.kind, reg.inner, frame)
         boxes = [tuple(i.box if hasattr(i, "box") else i["box"]) for i in its]
         found = [
             Hit(b, _center(b), "", readers.item_text(i))  # type: ignore[arg-type]

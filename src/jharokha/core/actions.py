@@ -972,7 +972,7 @@ class Runner:
         regions, info = self._regions(snap), self._info(snap)
         spots = self._short(snap.spots)
         icons = self._icons(snap) if loc.icon is not None else []
-        hit = locate(loc, snap.lines, regions, spots, screen, info, self.people, icons)
+        hit = locate(loc, snap.lines, regions, spots, screen, info, self.people, icons, snap.frame)
         if isinstance(hit, Miss):
             code = "ambiguous" if "ambiguous" in hit.reason else "not_found"
             raise _Fail(f"{loc.describe()}: {hit.reason}", hit.candidates, code)
