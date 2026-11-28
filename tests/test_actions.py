@@ -1429,6 +1429,67 @@ def test_a_line_whose_end_wrapped_out_of_sight_is_not_called_lost_keys():
     assert "Nothing arrived" in r.failed["reason"]  # type: ignore[index]
 
 
+@dataclass
+class TabStrip(Scripted):
+    """A dark terminal whose tab strip is painted: tabs 200 px wide from x = 10, the
+    selected one cut out in the body's colour, each label OCR'd on the strip's rows. A
+    click on a tab selects it, unless the terminal ignores clicks."""
+
+    labels: list[str] = field(default_factory=list)
+    selected: int = 0
+    deaf: bool = False
+
+    def read(self) -> Snapshot:
+        import numpy as np
+
+        from jharokha.core.models import Frame
+
+        w, h = 900, 400
+        px = np.full((h, w, 3), 12, np.uint8)
+        px[:38] = 46
+        x0 = 10 + self.selected * 200
+        px[4:38, x0 : x0 + 200] = 12
+        bgra = np.dstack([px, np.full((h, w), 255, np.uint8)]).tobytes()
+        tabs = [(t, 10 + i * 200 + 40, 14) for i, t in enumerate(self.labels)]
+        lines = lines_for([*tabs, ("x", 870, 14), ("PS C:\\>", 10, 60)])
+        return replace(
+            super().read(), size=(w, h), lines=lines, frame=Frame(w, h, bgra, self.fid, 0)
+        )
+
+    def click(self, x: int, y: int, button: str = "left", double: bool = False) -> None:
+        super().click(x, y, button, double)
+        if not self.deaf and y < 38 and 0 <= (x - 10) // 200 < len(self.labels):
+            self.selected = (x - 10) // 200
+
+
+def test_a_terminal_tab_is_selected_by_its_label_and_checked() -> None:
+    switch = actions.builtin()["terminal.switch"]
+    labels = ["claude", "workbench", "PowerShell", "PowerShell"]
+    ex = TabStrip({}, "terminal", labels=labels)
+    r = Runner(ex).run(switch, {"window": "workbench"})
+    assert r.ok, r.failed
+    assert ex.selected == 1 and len(ex.inputs) == 1 and r.fields["tab"] == "workbench"
+    # selected already: nothing clicked
+    r = Runner(ex).run(switch, {"window": "Workbench"})
+    assert r.ok and len(ex.inputs) == 1
+    # a part of a label is enough when only one tab has it
+    assert Runner(ex).run(switch, {"window": "clau"}).ok and ex.selected == 0
+    # no such tab: the labels seen, nothing clicked
+    n = len(ex.inputs)
+    r = Runner(ex).run(switch, {"window": "run-manually"})
+    assert not r.ok and r.failed and r.failed["code"] == "not_found" and len(ex.inputs) == n
+    assert r.failed["candidates"] == labels
+    # two tabs alike: nothing picked
+    r = Runner(ex).run(switch, {"window": "PowerShell"})
+    assert not r.ok and r.failed and r.failed["code"] == "ambiguous" and len(ex.inputs) == n
+    # a click that left another tab selected is no success
+    ex.deaf = True
+    r = Runner(ex).run(switch, {"window": "workbench"})
+    assert not r.ok and r.failed and r.failed["code"] == "unknown" and ex.selected == 0
+    # without a name the tab is left as it is
+    assert Runner(ex).run(switch, {}).ok and ex.selected == 0
+
+
 def test_a_taskbar_window_picker_gives_its_titles_and_only_them() -> None:
     from jharokha.core.models import Line, Word
 

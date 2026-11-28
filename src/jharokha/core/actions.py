@@ -17,7 +17,8 @@ Steps (`do`), each with `expect` (a condition that must hold after it), `unless`
 condition under which it is skipped, checked before it: no click on a chat already open)
 and `timeout_s`:
 
-    focus     app, view, switch (by the session spot `taskbar.<app>`), else check it is in front
+    focus     app, view, switch (by the session spot `taskbar.<app>`), else check it is in front;
+              window picks one of the app's windows, tab one of a terminal's tabs by label
     click     target (a locator, core.locate), button, double
     type      text, newline (enter | shift+enter | forbid), target to click first
     press     keys
@@ -74,7 +75,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import cache
 from importlib import resources
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from jharokha.core import guard, listread, readers
 from jharokha.core import shell as sh
@@ -95,6 +96,9 @@ from jharokha.core.models import Box, Frame, Line, Word, inside, union
 from jharokha.core.people import People, lists
 from jharokha.core.screen import ScreenError, Settled
 from jharokha.core.text import find, fold, unaccented
+
+if TYPE_CHECKING:
+    from jharokha.core.front import Strip
 
 FORMAT = 1
 NEWLINES = ("enter", "shift+enter", "forbid")
@@ -122,7 +126,7 @@ FAIL_CODES = {
     "clipboard_mismatch": "the clipboard did not reach the session as sent; nothing written",
 }
 PARAMS: dict[str, tuple[str, ...]] = {
-    "focus": ("app", "view", "switch", "spot", "window"),
+    "focus": ("app", "view", "switch", "spot", "window", "tab"),
     "click": ("target", "button", "double"),
     "type": ("text", "newline", "target"),
     "press": ("keys",),
@@ -465,6 +469,25 @@ def _titled(title: str, want: str) -> bool:
     return bool(t) and (w in t or w.startswith(t))
 
 
+def _tab_labels(lines: list[Line], strip: Strip) -> dict[int, Line]:
+    """The label of each tab in a terminal's tab strip (core.front.Strip), by its index:
+    the words on the strip's rows, each in the tab its centre falls in. OCR reads labels
+    side by side as one line, and a tab's close button and the strip's other buttons as
+    single letters, which are left out."""
+    words: dict[int, list[Word]] = {}
+    for ln in lines:
+        for w in ln.words:
+            cx, cy = _center(w.box)
+            k = strip.at(cx)
+            if k is not None and strip.top <= cy <= strip.bottom and len(w.text.strip()) > 1:
+                words.setdefault(k, []).append(w)
+    out = {}
+    for k, ws in words.items():
+        ws.sort(key=lambda w: w.box[0])
+        out[k] = Line(" ".join(w.text for w in ws), union([w.box for w in ws]), tuple(ws))
+    return out
+
+
 def _center(b: Box) -> tuple[int, int]:
     return b[0] + b[2] // 2, b[1] + b[3] // 2
 
@@ -755,6 +778,7 @@ class Runner:
         if snap.locked:
             raise _Refuse("locked", "the session is locked; nothing was sent")
         switched = snap.app != app and app != guard.ANY
+        choice: Line | None = None  # the window picked by its title
         if switched and (full := self._look()).app == app:
             # A click on the icon of the app in front minimises it: a glance that missed
             # the app is not enough to click.
@@ -785,15 +809,17 @@ class Runner:
                 before = after
             if after.app != app and titles:
                 choice = next((t for t in titles if want and _titled(t.text, want)), None)
-                if want and choice is None:
+                # A window named so is the one meant; else the name may be one of a
+                # terminal's tabs, looked for in whichever window opens.
+                if want and choice is None and not p.get("tab"):
                     raise _Fail(
                         f"{app} has windows {[t.text for t in titles]}, none titled {want!r}; "
                         "its window picker is open: call again with one of them"
                     )
-                choice = choice or titles[0]
-                self.ex.click(*_center(choice.box))
+                pick = choice or titles[0]
+                self.ex.click(*_center(pick.box))
                 self.ex.settle()
-                self.res.fields["window"] = choice.text
+                self.res.fields["window"] = pick.text
             snap = self._until({"app": app}, s.timeout_s, f"switching to {app}")
             self._switched = True
         self._guard(snap, app)
@@ -807,7 +833,63 @@ class Runner:
                 self._until({"ready": True}, s.timeout_s, f"{app} {snap.view} to load")
             except _Fail:
                 note += f", not shown ready after {s.timeout_s:g} s"
+        if (label := str(p.get("tab") or "")) and choice is None:
+            note += f", {self._tab(label)}"
         return note
+
+    def _tab(self, label: str) -> str:
+        """The terminal tab labelled label selected: its label clicked in the tab strip
+        unless it is selected already, then the strip's pixels checked to show it selected
+        (a click near a tab's close button, or a label OCR placed wrong, picks another or
+        none). The window's taskbar icon cannot tell its tabs apart, so without this an
+        agent clicks a label by its point and the guard sees the tab change as someone
+        else's."""
+        from jharokha.core import front  # numpy, which the server starts without
+
+        snap = self._look(fast=True)
+        strip = front.strip(snap.frame) if snap.frame is not None else None
+        if strip is None:
+            raise _Fail(
+                f"no terminal tab strip is seen to find the tab {label!r} in (a light theme, "
+                "or something over the strip): read the screen and click the tab yourself",
+                code="not_found",
+            )
+        labels = _tab_labels(snap.lines, strip)
+        # OCR puts spaces into a label (`run -manually`) and drops them
+        want = "".join(label.lower().split())
+        shown = {i: "".join(t.text.lower().split()) for i, t in labels.items()}
+        exact = [i for i, t in shown.items() if t == want]
+        hits = exact or [i for i, t in shown.items() if _titled(t, want)]
+        seen = tuple(labels[i].text for i in sorted(labels))
+        if strip.selected in hits:
+            self.res.fields["tab"] = labels[strip.selected].text
+            return f"tab {label!r} selected"
+        if not hits:
+            raise _Fail(
+                f"no terminal tab is labelled {label!r}; the tabs show {list(seen)}",
+                seen,
+                "not_found",
+            )
+        if len(hits) > 1:
+            raise _Fail(
+                f"several terminal tabs are labelled like {label!r}: {list(seen)}",
+                seen,
+                "ambiguous",
+            )
+        self._guard(snap)
+        self.ex.click(*_center(labels[hits[0]].box))
+        self.ex.settle()
+        after = self._look(fast=True)
+        now = front.strip(after.frame) if after.frame is not None else None
+        if now is None or now.selected != hits[0]:
+            raise _Fail(
+                f"clicked the tab labelled {labels[hits[0]].text!r}, but the strip shows "
+                f"{'no tab' if now is None else f'tab {now.selected}'} selected, not tab "
+                f"{hits[0]} (counted from 0 at the left): read the screen before retrying",
+                code="unknown",
+            )
+        self.res.fields["tab"] = labels[hits[0]].text
+        return f"selected tab {label!r}"
 
     def _look(self, fast: bool = False) -> Snapshot:
         """The screen now; fast, Windows OCR's text alone where the executor can (finding
@@ -1317,8 +1399,8 @@ class Runner:
         if what := sh.not_a_shell(rows):
             raise _Fail(
                 f"nothing was sent: the terminal tab in front runs a program, not a shell "
-                f"({what!r} is on screen). Bring the PowerShell tab forward (its tab title, "
-                "or ctrl+tab with jharokha_act) and retry",
+                f"({what!r} is on screen). Bring the PowerShell tab forward (terminal.switch "
+                "with its tab label) and retry",
                 code="not_a_shell",
             )
 
