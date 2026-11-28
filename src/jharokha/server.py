@@ -1045,7 +1045,9 @@ def build_server(
             loc = parse_locator({**loc_t, "region": a.label})
         spots = session.spots(at, at.ident.app)
         screen_box = (0, 0, frame.width, frame.height)
-        hit = locate(loc, lines, boxes, spots, screen_box, info, session.catalog.people)
+        hit = locate(
+            loc, lines, boxes, spots, screen_box, info, session.catalog.people, frame=frame
+        )
         return frame, hit if isinstance(hit, Miss) else [hit]
 
     def jharokha_find(

@@ -711,6 +711,8 @@ async def test_a_people_map_gives_messages_who_day_and_a_clock(source):
         ("Fixed it", 10, 156),
         ("And pushed", 10, 200),
     ]
+    # Each message in a bubble of its own: Ben's second is the next under his header.
+    source.tints = [(4, 92, 200, 20), (4, 152, 200, 20), (4, 196, 200, 20)]
 
     async def thread(toml: str, **args: Any) -> list[dict[str, Any]]:
         async with Client(build_server(source, catalog=apps.catalog(apps.parse(toml)))) as c:

@@ -4,7 +4,7 @@ know the ground truth and the real OCR can be checked against the same picture."
 from __future__ import annotations
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -15,6 +15,7 @@ from jharokha.core.models import Box, Frame, Line, Point, WindowInfo, Word
 from jharokha.core.screen import ScreenError
 
 SIZE = (640, 400)
+TINT = (235, 235, 235)  # a chat bubble's fill on the white pane
 
 
 def render(
@@ -22,9 +23,13 @@ def render(
     size: tuple[int, int] = SIZE,
     bg: str | tuple[int, int, int] = "white",
     ink: str | tuple[int, int, int] = "black",
+    tints: Sequence[Box] = (),
 ) -> Frame:
+    """items drawn as text, over tinted rectangles (a chat's bubbles) when given."""
     img = Image.new("RGBA", size, bg)
     d = ImageDraw.Draw(img)
+    for x, y, w, h in tints:
+        d.rectangle((x, y, x + w - 1, y + h - 1), fill=TINT)
     for text, x, y in items:
         d.text((x, y), text, fill=ink)
     return Frame(size[0], size[1], img.tobytes("raw", "BGRA"), frame_id=1, ts=time.time())
@@ -54,6 +59,7 @@ class FakeSource:
     reread_boxes: list[Box] = field(default_factory=list)
     warnings: list[dict] = field(default_factory=list)
     clipboards: list[str | None] = field(default_factory=list)  # held, then None when put back
+    tints: list[Box] = field(default_factory=list)  # bubbles painted under the text
 
     def window(self, window_title: str | None) -> WindowInfo | None:
         if not self.present or (window_title and window_title.lower() not in self.title.lower()):
@@ -65,7 +71,7 @@ class FakeSource:
 
     def frame(self, w: WindowInfo) -> Frame:
         self.frame_id += 1
-        f = render(self.items)
+        f = render(self.items, tints=self.tints)
         return Frame(f.width, f.height, f.bgra, self.frame_id, f.ts)
 
     def ocr(self, frame: Frame, region: Box | None) -> list[Line]:

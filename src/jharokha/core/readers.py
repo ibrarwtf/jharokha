@@ -54,13 +54,15 @@ def items(
     lines = [ln if not any(_inside([ln], b) for b in exclude) else _GONE for ln in lines]
     if reader == "list":
         found: list[bubbles.Bubble] = []
+        view = None
         if frame is not None and kind == "messages":
+            view = bubbles.viewport(frame, box)
             found = [
                 b
-                for b in bubbles.bubbles(frame, box, _line(_inside(lines, box)))
+                for b in bubbles.bubbles(frame, view, _line(_inside(lines, box)))
                 if not any(_holds(e, b.box) for e in exclude)
             ]
-        return listread.items(lines, box, kind or "entries", found)
+        return listread.items(lines, box, kind or "entries", found, view)
     if reader == "table":
         t = table(_inside(lines, box))
         return [t] if t else []

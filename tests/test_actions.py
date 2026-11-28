@@ -18,7 +18,7 @@ from jharokha.core.guard import Policy
 from jharokha.core.locate import Hit, Miss, RegionInfo, inside, locate, locator, unwrapped
 from jharokha.core.models import Box, Line
 
-from .conftest import lines_for
+from .conftest import lines_for, render
 
 SCREEN: Box = (0, 0, 640, 400)
 
@@ -1300,13 +1300,16 @@ def test_a_collect_maps_the_merged_messages_by_the_people_map():
         ],
     ]
 
+    # Each message in a bubble of its own.
+    tints = [[(4, 42, 200, 20), (4, 86, 200, 20)], [(4, 26, 200, 20), (4, 86, 200, 20)]]
+
     class Down(Scripted):
         def read(self) -> Snapshot:
             n = len([i for i in self.inputs if i.startswith("scroll")])
             info = {"chat.thread": RegionInfo("list", "messages")}
             return Snapshot(
                 n, (640, 400), lines_for(reads[n]), "chat", "main", None,
-                {"chat.thread": SCREEN}, info=info,
+                {"chat.thread": SCREEN}, info=info, frame=render(reads[n], tints=tints[n]),
             )  # fmt: skip
 
     r = Runner(Down({}, "chat"), people=PEOPLE).run(a, {})
@@ -1545,3 +1548,28 @@ def test_a_taskbar_window_picker_gives_its_titles_and_only_them() -> None:
     got = actions.picked(snap(), snap(joined), (317, 30))
     assert [t.text for t in got] == ["Team-report...", "TKT0001234..."]
     assert got[1].box[0] == 357
+
+
+def test_a_collect_stitches_a_threads_screens_by_their_pixels():
+    from .test_stitch import TALL, screen
+
+    a = one(
+        '[[action.chat.a.step]]\ndo = "scroll"\nregion = "thread"\nticks = -7\nmax = 3\n'
+        'collect = "m"'
+    )
+    places = [0, 170, 340, 460]  # each scroll short of a screen; a pill floats on all
+
+    class Down(Scripted):
+        def read(self) -> Snapshot:
+            n = len([i for i in self.inputs if i.startswith("scroll")])
+            f, lines = screen(places[n], pill=True)
+            info = {"chat.thread": RegionInfo("list", "messages")}
+            return Snapshot(
+                n, (f.width, f.height), lines, "chat", "main", None,
+                {"chat.thread": (0, 0, f.width, f.height)}, info=info, frame=f,
+            )  # fmt: skip
+
+    r = Runner(Down({}, "chat")).run(a, {})
+    assert r.ok, r.failed
+    assert [m["text"] for m in r.items["m"]] == ["\n".join(t) for _, t, _ in TALL]
+    assert "gaps" not in r.fields
