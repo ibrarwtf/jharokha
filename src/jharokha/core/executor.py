@@ -11,7 +11,7 @@ from typing import Any
 
 from jharokha.core.actions import Snapshot
 from jharokha.core.models import Box, Frame, Line, WindowInfo
-from jharokha.core.screen import ScreenError, Settled
+from jharokha.core.screen import MAX_VERIFY, ScreenError, Settled
 from jharokha.core.session import Session
 from jharokha.core.text import looks_locked
 from jharokha.core.watch import changed_bbox
@@ -135,6 +135,14 @@ class SessionExecutor:
             return []
         self.reads += 1
         return self.session.screen.lines(frame, (x, y, w, h))
+
+    def verify(self, frame: Frame, lines: list[Line], which: list[int]) -> dict[int, str]:
+        """lines[i] for i in which read again by the second engine, by index, in the
+        batches the screen reads at a time."""
+        out: dict[int, str] = {}
+        for start in range(0, len(which), MAX_VERIFY):
+            out |= self.session.screen.verify(frame, lines, which[start : start + MAX_VERIFY])
+        return out
 
     def _send(
         self, kind: str, said: str, fields: dict[str, Any], send: Callable[[WindowInfo], None]
