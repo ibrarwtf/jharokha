@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.41.0
+
+- New `teams.send {chat}`: sends what the chat's compose box holds by its Send button, with `allow="irreversible"`, and types nothing. It refuses another chat in front or an empty box, and reports sent once the box is empty and the text shows in the thread. Drafting and sending are now two actions: `teams.draft` only types.
+- `teams.draft` finds the compose box by its placeholder on each call and types the rest only after its first word shows there; a box already holding a draft is not typed onto. Lines that start like a list, quote or heading stay as typed, and tabs are typed as spaces. It waits as long as a long text takes to arrive, checks its last words without punctuation, and takes up to 20000 characters.
+- Teams: the open chat is still recognised when a meeting banner pushes its header down.
+- `terminal.switch` selects the terminal tab named by `window` and checks it is selected; `not_found` lists the tab labels seen.
+- A prepared prompt with nothing typed reads as idle even when a notification covers the pane below it or the font is not learned yet.
+- Long commands that wrap over several rows no longer fail `echo_mismatch`; the output of a command ending in `Out-String` is numbered line by line.
+- `terminal.write_file` into a missing folder fails `path_not_found`; `terminal.edit_once` resolves a relative path from the shell's location and fails `file_not_found` for a missing file.
+- An action brings its app forward at the taskbar place learnt for it, not at a point measured once. With `--allow-input` the places learnt are kept across server runs (app ids and pixel positions only, under `%TEMP%\jharokha`): a kept place guides the click at once but decides `expect` only after a sure reading confirms it in the new run. `apps.toml` taskbar spots are now only a fallback for an app never seen in front.
+
 ## v0.40.0
 
 - `expect` is decided by the taskbar: once the app in front has been read surely by its text twice, some seconds apart, with the bar under the same icon, that icon is the app for the rest of the run, whatever the screen's text shows (a cleared terminal, a page under a tooltip, a web app with no page text), and a dialog of another app over it no longer reads as that app. While an icon is not known yet the text decides as before. The memory is forgotten when the taskbar moves or changes scale, or when a known icon reads surely as another app. An unrecognised screen no longer takes the name of the app it comes nearest. A `wrong_app` refusal names the app the taskbar shows in front. The input policy applied is that app's.
