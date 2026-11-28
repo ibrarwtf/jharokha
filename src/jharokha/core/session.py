@@ -262,7 +262,11 @@ class Session:
     def place(self, at: Where, app: str, view: str, name: str) -> tuple[Box, str] | None:
         f, cat = at.frame, self.catalog
         bar = self.bar(at)
-        return cat.region_box(app, view, name, at.panes, at.ident.found, f.width, f.height, bar)
+        got = cat.region_box(app, view, name, at.panes, at.ident.found, f.width, f.height, bar)
+        reg = cat.apps[app].views[view].regions.get(name) if got else None
+        if got and reg and reg.banner:
+            return apps.pushed(got[0], at.lines, reg.banner), got[1]
+        return got
 
     def nested(self, at: Where, app: str, view: str, name: str) -> list[Box]:
         """The boxes of the view's regions inside region name."""

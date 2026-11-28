@@ -51,7 +51,8 @@ An action is a checked sequence of steps run by `jharokha_do` (`src/jharokha/app
 | Action | What it does |
 |---|---|
 | `teams.messages {chat, from, to}` | The messages from one day to another, oldest first, scrolling back to `from` and down past `to`. |
-| `teams.open_chat {name}`, `teams.draft {chat, text}` | Open a chat; type a draft and never send. |
+| `teams.open_chat {name}`, `teams.draft {chat, text}` | Open a chat; type a draft as plain text into the empty compose box, never sending. |
+| `teams.send {chat}` | Send what the compose box of the chat in front holds, by its Send button, with `allow="irreversible"`; checked by the box emptying and the text showing in the thread. |
 | `outlook.unread {folder}`, `outlook.open {subject}` | A folder's unread mails; one mail's reading pane. |
 | `terminal.run {command}` | A command's output, exit code and status, read up to the shell's next state prompt; long output paged back from the shell. |
 | `terminal.read_file {path, from, count}`, `terminal.write_file {path, text}` | A page of a file's lines, numbered; a file written from this machine's clipboard and checked by its SHA-256, nothing of it typed. |

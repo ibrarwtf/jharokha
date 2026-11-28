@@ -20,7 +20,12 @@ and `timeout_s`:
     focus     app, view, switch (by the session spot `taskbar.<app>`), else check it is in front;
               window picks one of the app's windows, tab one of a terminal's tabs by label
     click     target (a locator, core.locate), button, double
-    type      text, newline (enter | shift+enter | forbid), target to click first
+    type      text, newline (enter | shift+enter | forbid), target to click first; or the
+              placeholder of an empty field, clicked, and the first characters seen to
+              replace it before the rest; plain: no line starts as auto-formatted Markdown
+    send      target (the send button) clicked once the field showing placeholder when
+              empty holds text; done when it shows it again and the text's last row
+              shows in region
     press     keys
     scroll    region, ticks, until (a condition), end (one marking the list's end), max;
               collect the region's items into a list
@@ -58,12 +63,12 @@ click target or typed text.
 
 The guard is core.guard's, as for the input tools, with the same codes: before every input
 step the app in front must be the action's (wrong_app); a step that presses a key the
-app's policy calls irreversible (Enter in Teams sends), or types a newline that is one, is
-refused before any input unless the call allows it (irreversible); and the Source refuses
-input while another agent holds the window (input_leased) or someone uses this computer
-(user_active). A typed newline is the policy's newline (Shift+Enter in Teams), and typed
-text never carries a raw newline, so Enter is only ever a declared key. A terminal command
-is none of the guard's business: its app's policy names no key."""
+app's policy calls irreversible (Enter in Teams sends), or types a newline that is one, or
+a send step, is refused before any input unless the call allows it (irreversible); and the
+Source refuses input while another agent holds the window (input_leased) or someone uses
+this computer (user_active). A typed newline is the policy's newline (Shift+Enter in
+Teams), and typed text never carries a raw newline, so Enter is only ever a declared key.
+A terminal command is none of the guard's business: its app's policy names no key."""
 
 from __future__ import annotations
 
@@ -106,7 +111,7 @@ NEWLINES = ("enter", "shift+enter", "forbid")
 ARG_TYPES = ("text", "number", "list", "choice")
 COND_KEYS = ("text", "regex", "gone", "name", "region", "app", "view", "ready", "before", "after")
 COMMON = ("do", "expect", "unless", "timeout_s", "label")
-INPUT = ("click", "type", "press", "scroll", "run", "write_file", "edit_file")
+INPUT = ("click", "type", "press", "scroll", "run", "write_file", "edit_file", "send")
 # Refusals, where nothing more was sent: the input tools' codes (core.guard), and locked.
 REFUSALS = ("wrong_app", "irreversible", "input_leased", "user_active", "locked")
 # Codes of a failed step, beside the refusals, for targets and the terminal: whether
@@ -119,10 +124,12 @@ FAIL_CODES = {
     "not_a_shell": "the tab in front runs a full-screen program (a TUI), not a shell; "
     "nothing was sent",
     "no_prompt": "no empty prompt at the bottom of the shell; nothing was sent",
-    "input_pending": "the shell's input already holds text; nothing was sent",
+    "input_pending": "the shell's input, or the field, already holds text; nothing was sent",
+    "not_landed": "the first characters typed did not show in the field; nothing more was typed",
+    "empty": "the field to send holds nothing; nothing was sent",
     "echo_mismatch": "the sent line did not show as sent; Escape cleared it, nothing was run",
     "still_running": "the command was sent and is still running",
-    "unknown": "the command was sent; whether it ended cannot be read now",
+    "unknown": "it was sent; whether it ended, or went out, cannot be read now",
     "edit_count": "the text to replace is not in the file exactly once; nothing was written",
     "clipboard_mismatch": "the clipboard did not reach the session as sent; nothing written",
     "path_not_found": "the folder a file was to be written in does not exist; nothing written",
@@ -131,7 +138,8 @@ FAIL_CODES = {
 PARAMS: dict[str, tuple[str, ...]] = {
     "focus": ("app", "view", "switch", "spot", "window", "tab"),
     "click": ("target", "button", "double"),
-    "type": ("text", "newline", "target"),
+    "type": ("text", "newline", "target", "placeholder", "plain"),
+    "send": ("target", "placeholder", "region"),
     "press": ("keys",),
     "scroll": (
         "region",
@@ -312,6 +320,7 @@ def _step(t: Any, where: str, names: set[str]) -> Step:
         "type": ("text",),
         "press": ("keys",),
         "click": ("target",),
+        "send": ("target", "placeholder", "region"),
         "run": ()
         if params.get("setup") or params.get("result") or params.get("output")
         else ("command",),
@@ -627,7 +636,10 @@ def check_args(action: Action, args: Mapping[str, Any]) -> dict[str, Any]:
             raise ActionError(f"{name} must be one of {', '.join(a.choices)}")
         for x in v if isinstance(v, list) else [v]:
             if a.max_len is not None and isinstance(x, str) and len(x) > a.max_len:
-                raise ActionError(f"{name} is longer than {a.max_len} characters")
+                raise ActionError(
+                    f"{name} is longer than {a.max_len} characters: split it into parts of "
+                    "at most that, and pass each in its own call"
+                )
             if a.pattern and not re.fullmatch(a.pattern, str(x)):
                 raise ActionError(f"{name} {str(x)[:60]!r} does not match {a.pattern}")
         env[name] = v
@@ -771,7 +783,10 @@ class Runner:
                 s = replace(s, timeout_s=float(env[s.timeout_arg]))
             note = getattr(self, f"_{s.kind}")(s, p, env, f"{prefix}{i + 1}.")
             if s.expect:
-                self._until(fill(s.expect, env), s.timeout_s, "expected")
+                # An app that redraws a rich field on each key falls behind the keys sent: a
+                # long text is still arriving seconds after the last key went.
+                late = len(str(p.get("text", ""))) / ARRIVE_CPS if s.kind == "type" else 0
+                self._until(fill(s.expect, env), max(s.timeout_s, late), "expected")
             ms = int((self.ex.now() - t0) * 1000)
             self.res.steps.append(StepReport(f"{prefix}{i + 1}", s.kind, ms, note or ""))
 
@@ -956,11 +971,20 @@ class Runner:
         screen = (0, 0, *snap.size)
         regions, info = self._regions(snap), self._info(snap)
         spots = self._short(snap.spots)
-        hit = locate(loc, snap.lines, regions, spots, screen, info, self.people)
+        icons = self._icons(snap) if loc.icon is not None else []
+        hit = locate(loc, snap.lines, regions, spots, screen, info, self.people, icons)
         if isinstance(hit, Miss):
             code = "ambiguous" if "ambiguous" in hit.reason else "not_found"
             raise _Fail(f"{loc.describe()}: {hit.reason}", hit.candidates, code)
         return hit
+
+    def _icons(self, snap: Snapshot) -> list[Box]:
+        """The screen's icons without text, in reading order (core.elements)."""
+        if snap.frame is None:
+            return []
+        from jharokha.core.elements import detect  # numpy: the server starts without it
+
+        return [e.box for e in detect(snap.frame, snap.lines) if e.kind == "icon"]
 
     def _short(self, named: Mapping[str, Any]) -> dict[str, Any]:
         """named, also by the short name of each of the action's own app's entries."""
@@ -991,18 +1015,13 @@ class Runner:
         return hit.how
 
     def _type(self, s: Step, p: dict[str, Any], env: dict[str, Any], _: str) -> str:
-        text = str(p["text"]).replace("\r\n", "\n").replace("\r", "\n")
+        given = str(p["text"]).replace("\r\n", "\n").replace("\r", "\n")
+        text = _plain(given) if p.get("plain") else given
         snap = self._look()
         self._guard(snap)
         newline = _newline(
             s, self.action, self.policies.get(snap.known or snap.app or "", Policy())
         )
-        if "target" in p:
-            hit = self._target(snap, p["target"])
-            self.ex.click(*hit.center)
-            self.ex.settle()
-            snap = self._look()
-            self._guard(snap)
         parts = text.split("\n")
         if len(parts) > 1 and newline == "forbid":
             raise _Refuse(
@@ -1012,13 +1031,115 @@ class Runner:
             )
         if len(parts) > 1:
             self._keys(snap, [guard.combo_key(newline)])
+        field: Hit | None = None
+        if "placeholder" in p:
+            field = self._empty_field(snap, str(p["placeholder"]))
+        elif "target" in p:
+            hit = self._target(snap, p["target"])
+            self.ex.click(*hit.center)
+            self.ex.settle()
+            snap = self._look()
+            self._guard(snap)
         for i, part in enumerate(parts):
+            if part and field is not None:
+                head, part = _head(part)
+                self.ex.type(head)
+                self._landed(field, str(p["placeholder"]), len(head), s.timeout_s)
+                field = None
             if part:
                 self.ex.type(part)
             if i < len(parts) - 1:
                 self.ex.press(newline)
         self.ex.settle()
-        return f"{len(text)} characters" + (f", newlines as {newline}" if len(parts) > 1 else "")
+        return f"{len(given)} characters" + (f", newlines as {newline}" if len(parts) > 1 else "")
+
+    def _empty_field(self, snap: Snapshot, placeholder: str) -> Hit:
+        """The empty field that shows placeholder, clicked: found by it on each call, since
+        where the field sits changes with the layout around it."""
+        try:
+            hit = self._target(snap, {"text": placeholder})
+        except _Fail as e:
+            if e.code != "not_found":
+                raise
+            raise _Fail(
+                f"'{placeholder}' is not on screen: the field already holds text, or is not "
+                "shown; nothing was typed. Read the screen, then send or clear what the field "
+                "holds before typing again",
+                code="input_pending",
+            ) from None
+        self.ex.click(*hit.center)
+        self.ex.settle()
+        self._guard(self._look())
+        return hit
+
+    def _landed(self, field: Hit, placeholder: str, n: int, timeout: float) -> None:
+        """The first n characters typed show where the field's placeholder was, and it is
+        gone: the caret is in the field. A click beside a field's text leaves the caret
+        elsewhere, and keys typed then go nowhere or into another control."""
+        x, y, _, h = field.box
+        end = self.ex.now() + timeout
+        while True:
+            snap = self._look()
+            near = [
+                ln
+                for ln in snap.lines
+                if y - h <= ln.box[1] <= y + 3 * h and abs(ln.box[0] - x) <= 3 * h
+            ]
+            if near and not find(near, placeholder):
+                return
+            if self.ex.now() >= end:
+                raise _Fail(
+                    f"the first {n} characters typed did not show where '{placeholder}' was "
+                    f"within {timeout:g} s, so nothing more was typed: the caret was not in "
+                    "the field. Where those went is not known: read the screen",
+                    code="not_landed",
+                )
+            self.ex.wait(POLL_S)
+
+    def _send(self, s: Step, p: dict[str, Any], env: dict[str, Any], _: str) -> str:
+        """The send button clicked once the field holds text, judged by the field and the
+        list it sends to, not by a change on screen: a send redraws little, and a click
+        that redraws much may have sent nothing."""
+        snap = self._look()
+        self._guard(snap)
+        placeholder, region = str(p["placeholder"]), str(p["region"])
+        button = self._target(snap, p["target"])
+        bar = [b for b in self._icons(snap) if abs(b[1] - button.box[1]) <= button.box[3] // 2]
+        left = min([b[0] for b in bar] + [button.box[0]])
+        rows = _rows_above(snap.lines, button.box, left, self._box(snap, region))
+        if not rows or find(snap.lines, placeholder):
+            raise _Fail(
+                f"the field holds no text (it shows '{placeholder}', or nothing is above its "
+                "send button): nothing was sent. Type the text first",
+                code="empty",
+            )
+        last = _tail(" ".join(ln.text for ln in rows))
+        self.ex.click(*button.center)
+        self.ex.settle()
+        end = self.ex.now() + s.timeout_s
+        while True:
+            snap = self._look()
+            empty = find(snap.lines, placeholder)
+            if empty:
+                top = empty[0].box[1]
+                above = [
+                    ln for ln in inside(snap.lines, self._box(snap, region)) if ln.box[1] < top
+                ]
+                if _shown(above, last):
+                    return f"sent: the field is empty and its last row shows in {region}"
+            if self.ex.now() >= end:
+                raise _Fail(
+                    (
+                        f"the send button was clicked, and its last row did not show in {region} "
+                        f"within {s.timeout_s:g} s although the field is empty"
+                        if empty
+                        else "the send button was clicked, and the field still holds its text "
+                        f"after {s.timeout_s:g} s"
+                    )
+                    + ": it may or may not have gone out. Read the list before sending again",
+                    code="unknown",
+                )
+            self.ex.wait(POLL_S)
 
     def _press(self, s: Step, p: dict[str, Any], env: dict[str, Any], _: str) -> str:
         snap = self._look()
@@ -1504,7 +1625,7 @@ class Runner:
             line = "cls; " + command if clear else command
         else:
             line = sh.wrapped(command, base, clear)
-        self.res.fields["input"] = self._send(line, p, prompt, typed)
+        self.res.fields["input"] = self._send_line(line, p, prompt, typed)
         return self._paged(s, p, self._reply(p, prompt.n, base, s.timeout_s), base)
 
     def _ready(self, s: Step, p: dict[str, Any]) -> sh.Prompt:
@@ -1552,7 +1673,7 @@ class Runner:
     def _page(
         self, s: Step, p: dict[str, Any], first: int, count: int, base: int, n: int
     ) -> sh.Reply:
-        self.res.fields["input"] = self._send(sh.page(first, count, base), p, self._idle(s, p))
+        self.res.fields["input"] = self._send_line(sh.page(first, count, base), p, self._idle(s, p))
         return self._reply(p, n, first - 1, s.timeout_s)
 
     def _output(self, s: Step, p: dict[str, Any]) -> str:
@@ -1571,7 +1692,7 @@ class Runner:
         while len(lines) < want and (total is None or at <= total):
             k = min(fit, want - len(lines))
             prompt = self._ready(s, p)
-            self.res.fields["input"] = self._send(sh.page_from(at, k), p, prompt)
+            self.res.fields["input"] = self._send_line(sh.page_from(at, k), p, prompt)
             r = self._reply(p, prompt.n, at - 1, s.timeout_s)
             total = sh.total(self._rows(self._look(), p))
             if not r.lines:
@@ -1695,7 +1816,9 @@ class Runner:
                     ) from None
         raise AssertionError("unreachable")
 
-    def _send(self, line: str, p: dict[str, Any], prompt: sh.Prompt, typed: bool = False) -> str:
+    def _send_line(
+        self, line: str, p: dict[str, Any], prompt: sh.Prompt, typed: bool = False
+    ) -> str:
         """line into the input row after prompt, and Enter only once the row shows exactly
         it: a line is never run with a key dropped or half of it in. Sent again once when
         it does not; then Escape clears it and nothing is run."""
@@ -1950,7 +2073,7 @@ def _holds(
         # and of a long one, wrapped over rows whose first may be scrolled away, its end.
         # An empty text (an optional argument left out) asks for nothing.
         last = [t for t in str(cond["text"]).splitlines() if t.strip()][-1:]
-        if last and not find(pool, last[0]) and not find(_wrapped(pool), _tail(last[0])):
+        if last and not _shown(pool, last[0]):
             return False, f"'{last[0]}' is not on screen"
     if "name" in cond and not name_on(pool, str(cond["name"]), people):
         return False, f"'{cond['name']}' is not the name shown"
@@ -1989,6 +2112,76 @@ def _tail(s: str) -> str:
     while n < len(words) and len(" ".join(words[-n - 1 :])) <= TAIL:
         n += 1
     return " ".join(words[-n:])
+
+
+TAIL_MATCH = 0.85  # share of a line's end that must read alike: a misread letter or two
+
+
+def _shown(pool: list[Line], line: str) -> bool:
+    """Whether typed line shows: whole on a row, or its last words (_tail) on a row or over
+    the rows it wrapped onto, compared without spaces or punctuation (OCR reads a final `?`
+    as `.`) and allowing a letter or two misread."""
+    tail = _tail(line)
+    if find(pool, line) or find(_wrapped(pool), tail):
+        return True
+    want = _compact(tail)
+    return bool(want) and any(
+        want in (have := _compact(ln.text)) or _close(want, have) for ln in [*pool, *_wrapped(pool)]
+    )
+
+
+def _close(want: str, have: str) -> bool:
+    """want in have but for a few characters, within a stretch about as long as want."""
+    if len(want) < 8:
+        return False
+    blocks = [
+        b
+        for b in difflib.SequenceMatcher(None, want, have, autojunk=False).get_matching_blocks()
+        if b.size
+    ]
+    if not blocks:
+        return False
+    span = blocks[-1].b + blocks[-1].size - blocks[0].b
+    return sum(b.size for b in blocks) >= TAIL_MATCH * len(want) and span <= len(want) / TAIL_MATCH
+
+
+def _rows_above(lines: list[Line], button: Box, bar: int, region: Box) -> list[Line]:
+    """The rows of text a field holds, top to bottom, by where its send button is: just above
+    the button's row and across the region, as the field grows up from that row, or on that
+    row left of its toolbar (which starts at bar), as a field of one row holds a short text."""
+    _, by, _, bh = button
+    rx, _, rw, _ = region
+
+    def held(b: Box) -> bool:
+        if not rx <= b[0] < rx + rw or b[1] < by - 4 * bh:
+            return False
+        return b[1] + b[3] <= by + 2 or (b[1] < by + bh and b[0] + b[2] < bar - 2)
+
+    return sorted((ln for ln in lines if held(ln.box)), key=lambda ln: (ln.box[1], ln.box[0]))
+
+
+WORD_JOINER = "\u2060"
+# A line an editor auto-formats as it is typed: a list item, a quote, a heading, a fence.
+_MARKUP = re.compile(r"^(?=[ \t]*(?:[-*+>•#]|`{3}|\(?[0-9A-Za-z]{1,3}[.)](?:\s|$)))", re.M)
+
+
+def _plain(text: str) -> str:
+    """text that a rich field takes as typed: a line that starts like Markdown gets an
+    invisible word joiner in front, so the editor's auto-format, which looks for the marker
+    at the start of the line, never turns it into a list (where Enter adds an item and the
+    lines after it take its format); a tab is spaces, since Tab moves the caret out of the
+    field, onto its send button among others."""
+    return _MARKUP.sub(WORD_JOINER, text.replace("\t", "    "))
+
+
+def _head(line: str) -> tuple[str, str]:
+    """line cut after the word that brings it to 4 characters or more, and the rest."""
+    n = 0
+    for m in re.finditer(r"\S+", line):
+        n += len(m.group())
+        if n >= 4:
+            return line[: m.end()], line[m.end() :]
+    return line, ""
 
 
 def _wrapped(lines: list[Line]) -> list[Line]:
@@ -2111,6 +2304,8 @@ def _sends(
             p = fill(s.params, env)
         except KeyError:
             p = s.params  # a repeat variable, filled per pass
+        if s.kind == "send":
+            return label, "(it clicks the send button)"
         try:
             if s.kind == "press" and policy.irreversible(str(p.get("keys", ""))):
                 return label, f"({p['keys']} is irreversible in {action.app})"

@@ -45,6 +45,7 @@ def test_builtin_actions_parse():
         "teams.latest",
         "teams.new",
         "teams.draft",
+        "teams.send",
         "outlook.unread",
         "outlook.open",
         "browser.goto",
@@ -310,8 +311,8 @@ def test_dry_run_returns_the_plan_without_input():
     ex = Scripted({}, "teams")
     r = Runner(ex).run(actions.builtin()["teams.draft"], {"chat": "Ana", "text": "a\nb"}, True)
     assert r.ok and r.dry_run and ex.inputs == []
-    assert [p["do"] for p in r.plan or []] == ["focus", "click", "click", "type"]
-    assert r.plan[3]["text"] == "a\nb" and r.plan[3]["newline"] == "shift+enter"  # type: ignore[index]
+    assert [p["do"] for p in r.plan or []] == ["focus", "click", "type"]
+    assert r.plan[2]["text"] == "a\nb" and r.plan[2]["newline"] == "shift+enter"  # type: ignore[index]
     seq = Runner(ex).run(
         actions.builtin()["browser.click_sequence"], {"buttons": ["A", "B"], "times": 2}, True
     )

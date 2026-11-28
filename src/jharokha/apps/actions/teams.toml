@@ -1,6 +1,7 @@
 # Teams actions, built in, on the chat view. Enter in the compose box sends, so a newline in
 # typed text is Shift+Enter here (the app's policy, apps/teams.toml), and no action presses
-# Enter or clicks Send: drafting is as far as they go.
+# Enter. Drafting and sending are apart: teams.draft only types, teams.send only clicks Send,
+# and only with the call's allow="irreversible".
 format = 1
 
 [action.teams.open_chat]
@@ -152,10 +153,11 @@ last = "{n}"
 mark = "{chat}"
 
 [action.teams.draft]
-summary = """Type text into a chat's compose box and leave it there: newlines become
-Shift+Enter, and nothing is sent. Read it back, then send it yourself if you mean to."""
+summary = """Type text as plain text into a chat's empty compose box and leave it there:
+newlines become Shift+Enter, and nothing is sent (teams.send does that)."""
 args.chat = { type = "text", max_len = 200, doc = "the chat's name, or a chat or person id of the people map in apps.toml" }
-args.text = { type = "text", max_len = 4000 }
+# Under the 28 KB Teams takes in one message, its markup included.
+args.text = { type = "text", max_len = 20000 }
 
 [[action.teams.draft.step]]
 do = "focus"
@@ -168,17 +170,45 @@ target = { name = "{chat}", region = "list" }
 unless = { name = "{chat}", region = "header" }
 expect = { name = "{chat}", region = "header" }
 
-[[action.teams.draft.step]]
-do = "click"
-target = { region = "compose" }
-
+# The compose box is found by its placeholder on each call: it sits higher or lower with
+# what the chat shows around it, and a click on its blank toolbar row leaves the caret out.
+# A box without the placeholder holds a draft already, which is not typed onto. Lines that
+# start like a list or a quote get an invisible word joiner, so Teams keeps them as typed.
 [[action.teams.draft.step]]
 do = "type"
+placeholder = "Type a message"
 text = "{text}"
+plain = true
 newline = "shift+enter"
 # A long draft grows the compose box up over the thread, past the compose region's box:
 # its end is looked for anywhere on screen.
 expect = { text = "{text}" }
+
+[action.teams.send]
+summary = """Send what the compose box of the chat open in front holds, by its Send button;
+types nothing. Refused unless the header names chat and the box holds text. Done once the
+box is empty and the text shows in the thread."""
+args.chat = { type = "text", max_len = 200, doc = "the chat's name, or a chat or person id of the people map in apps.toml" }
+
+# Never switches: what is sent is what the caller last read in front.
+[[action.teams.send.step]]
+do = "focus"
+view = "chat"
+timeout_s = 1
+
+[[action.teams.send.step]]
+do = "wait"
+until = { name = "{chat}", region = "header" }
+timeout_s = 2
+
+# Send is the last icon of the compose box's toolbar: a click, where Enter would add an
+# item to a list in the box instead of sending.
+[[action.teams.send.step]]
+do = "send"
+target = { region = "compose", icon = -1 }
+placeholder = "Type a message"
+region = "thread"
+timeout_s = 15
 
 [action.teams.switch]
 summary = """Bring Teams forward by its taskbar icon. When it has several windows the icon

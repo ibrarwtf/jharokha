@@ -13,6 +13,8 @@ its centre, or a clear miss with the closest texts on screen.
     { region = "list", nth = 2 }              the second item of a region (-1: the last), as
                                               its reader makes items (core.readers)
     { text = "Open", nth = 2 }                the second match
+    { region = "compose", icon = -1 }         the region's last icon without text, in
+                                              reading order (core.elements, from the pixels)
     { name = "team", region = "list" }        the entry whose title names a chat: an id of
                                               the people map (core.people), a chat's or a
                                               person's, under any of its names as the
@@ -32,7 +34,19 @@ from jharokha.core.models import Box, Line, Point, Word, inside, rows, union
 from jharokha.core.people import People, lists
 from jharokha.core.text import clean, find, fold, unaccented
 
-KEYS = ("text", "regex", "name", "region", "right_of", "left_of", "below", "above", "spot", "nth")
+KEYS = (
+    "text",
+    "regex",
+    "name",
+    "region",
+    "right_of",
+    "left_of",
+    "below",
+    "above",
+    "spot",
+    "nth",
+    "icon",
+)
 _SIDES = ("right_of", "left_of", "below", "above")
 _SPOT = 16  # px; the box a spot stands for, about an icon's middle
 Spot = tuple[int, ...]  # a spot in pixels: x, y (and a size, if apps.toml gives one)
@@ -50,6 +64,7 @@ class Locator:
     above: str | None = None
     spot: str | None = None
     nth: int | None = None  # 1-based; negative counts from the end
+    icon: int | None = None  # the nth icon in the region, as nth counts
 
     def describe(self) -> str:
         parts = []
@@ -101,16 +116,19 @@ def locator(t: Mapping[str, object]) -> Locator:
         kw["text"], kw["regex"] = t["regex"], True
         if "text" in t:
             raise ValueError("locator takes text or regex, not both")
-    if "nth" in t:
-        n = t["nth"]
-        if not isinstance(n, int) or isinstance(n, bool) or n == 0:
-            raise ValueError("locator nth must be a whole number other than 0")
-        kw["nth"] = n
+    for k in ("nth", "icon"):
+        if k in t:
+            n = t[k]
+            if not isinstance(n, int) or isinstance(n, bool) or n == 0:
+                raise ValueError(f"locator {k} must be a whole number other than 0")
+            kw[k] = n
     loc = Locator(**kw)  # type: ignore[arg-type]
     if sum(getattr(loc, k) is not None for k in _SIDES) > 1:
         raise ValueError("locator takes one of right_of, left_of, below, above")
     if loc.spot and (loc.text or loc.name or loc.region or any(getattr(loc, k) for k in _SIDES)):
         raise ValueError("locator spot stands alone")
+    if loc.icon is not None and (set(t) - {"icon", "region"} or not loc.region):
+        raise ValueError("locator icon takes a region and nothing else")
     if loc.name and (loc.text or any(getattr(loc, k) for k in _SIDES)):
         raise ValueError("locator name takes a region and nth, not text, regex or a side")
     if not (loc.text or loc.name or loc.region or loc.spot or any(getattr(loc, k) for k in _SIDES)):
@@ -188,12 +206,14 @@ def locate(
     screen: Box,
     info: Mapping[str, RegionInfo] | None = None,
     people: People | None = None,
+    icons: Sequence[Box] = (),
 ) -> Hit | Miss:
     """loc on this screen. lines are the whole screen's; regions are the placed named
     regions of the view on screen and the session (full names, `teams.list`, or the short
     ones the caller resolved), info how each reads as items (text blocks when not given);
     spots the session's spots and the front app's, in pixels; people the map a name's id
-    is looked up in."""
+    is looked up in; icons the boxes of the screen's icons in reading order, for an icon
+    locator."""
     if loc.spot:
         p = spots.get(loc.spot) or spots.get(f"session.{loc.spot}")
         if p is None:
@@ -212,6 +232,17 @@ def locate(
             return Miss(f"region '{loc.region}' is not on this screen (regions now: {known})")
         bounds = regions[loc.region]
     pool = inside(lines, bounds) if loc.region else lines
+    if loc.icon is not None:
+        bx, by, bw, bh = bounds
+        found = [
+            Hit(b, _center(b), f"icon {loc.icon} of {loc.region}")
+            for b in icons
+            if bx <= _center(b)[0] < bx + bw and by <= _center(b)[1] < by + bh
+        ]
+        hit = _pick(found, loc.icon)
+        if hit is None:
+            return Miss(f"region '{loc.region}' shows {len(found)} icons, not icon {loc.icon}")
+        return hit
     if loc.name:
         cid = people.chat_of(loc.name) if people else ""
         if people and cid:
