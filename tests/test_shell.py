@@ -21,6 +21,8 @@ def test_setup_is_one_ascii_line_that_ends_with_the_alphabet():
     assert "PredictionSource None" in sh.SETUP and "OutputRendering='PlainText'" in sh.SETUP
     assert "TERM" not in sh.SETUP  # git's pager says the terminal is not functional under TERM=dumb
     assert "core.pager=" in sh.SETUP
+    # a string of several lines (a command ending in Out-String) is numbered line by line
+    assert "-split '\\r?\\n'" in sh.SETUP
     assert "function prompt" in sh.UNDO and "\n" not in sh.UNDO
 
 
@@ -49,9 +51,10 @@ def test_a_state_row_joined_to_a_full_output_line_is_split_off():
 
 def test_a_prepared_tab_is_told_from_an_ocr_read_too():
     assert sh.prepared([state(1), ">"])
-    assert sh.prepared(
-        ["lA1 2O26-1O-28 18:17:42 True O ..\\x"]
-    )  # OCR before the glyphs are learned
+    # OCR before the glyphs are learned: the marker in either case, its first letter lost
+    assert sh.prepared(["Jk111 2O26-1O-28 18:17:42 True O ..\\x"])
+    assert sh.prepared(["K1 2O26-1O-28 18:17:42 True O ..\\x"])
+    assert not sh.prepared(["JX1 2026-10-28 18:17:42 True 0 ..\\x"])
     assert not sh.prepared(["PS C:\\Users\\X>", "Dockerfile"])
     assert not sh.prepared([])
 
@@ -62,9 +65,23 @@ def test_idle_is_the_empty_prompt_at_the_bottom():
     assert sh.idle([state(1), "v"]) is not None  # `>` read by the engine, glyphs unknown
     assert sh.idle([state(1), "v gc x"]) is None
     assert sh.idle([state(1), "> gc Dockerfile"]) is None  # text typed
-    assert sh.idle([state(1), "> ", "output of a running command"]) is None
     assert sh.idle(["   1 out", state(2)]) is None  # input row not on screen yet
     assert sh.idle(["PS C:\\>"]) is None
+
+
+def test_an_empty_prompt_mid_pane_is_idle_whatever_is_drawn_under_it():
+    # A notification over the pane's lower part reads as rows under the input row; an
+    # input wraps only once it fills its row, so they are no part of it.
+    toast = ["Ana Alder, +2", "Ben Brook: the report", "Send a quick reply"]
+    assert sh.idle(["   7 ## Prices", state(9), "> ", *toast]) is not None
+    assert sh.typed([state(9), "> ", *toast], sh.prompts([state(9)])[0]) == ""
+    # the caret alone on the input row, as the engine reads it before the glyphs are known
+    for caret in ("1", "|", "\ufffd"):
+        assert sh.idle([state(9), f"> {caret}"]) is not None, caret
+        assert sh.idle([state(9), f"\u2265 {caret}"]) is not None, caret
+    assert sh.idle([state(9), "> 12"]) is None
+    # text typed in the input still makes it busy
+    assert sh.idle([state(9), "> gc x", "y"]) is None
 
 
 def test_typed_joins_the_input_rows_wraps():
@@ -150,10 +167,16 @@ def test_wrapped_lines_dot_source_and_number():
 def test_write_file_reads_the_clipboard_and_prints_the_hash():
     cmd = sh.write_file("C:\\a\\it's.txt")
     assert cmd.startswith(
-        "Get-Clipboard -Raw | Set-Content -NoNewline -Encoding utf8 -LiteralPath 'C:\\a\\it''s.txt'"
+        "$d=Split-Path -LiteralPath 'C:\\a\\it''s.txt'; "
+        "if($d -and -not(Test-Path -LiteralPath $d)){'nofolder'} else { "
     )
-    assert cmd.endswith("(Get-FileHash -Algorithm SHA256 -LiteralPath 'C:\\a\\it''s.txt').Hash")
+    assert (
+        "Get-Clipboard -Raw | Set-Content -NoNewline -Encoding utf8 -LiteralPath 'C:\\a\\it''s.txt'"
+        in cmd
+    )
+    assert cmd.endswith("(Get-FileHash -Algorithm SHA256 -LiteralPath 'C:\\a\\it''s.txt').Hash }")
     assert "\n" not in cmd
+    assert sh.no_folder(["nofolder"]) and not sh.no_folder(["AB" * 32])
     text = "line one\nline two\n"
     assert sh.sha256(text) == hashlib.sha256(text.encode()).hexdigest()
 
@@ -181,6 +204,13 @@ def test_looks_like_is_exact_for_the_glyph_reader_and_loose_for_ocr():
     assert sh.looks_like(f"cls; . {{ gc Docker{u}ile }} 2>&1 | Out-String -Stream | jk", line)
     assert not sh.looks_like(f"cls; . {{ gc Docker{u}e }} 2>&1 | Out-String -Stream | jk", line)
     assert not sh.looks_like(u * 3 + line, line)
+    # a line over four rows: a hole after a blank cell at the end of each full row
+    long = (
+        "cls; . { Select-String -Path a\\b\\c.json -Pattern 'x|y' | Select-Object -First 30 } | jk"
+    )
+    shown = f"{long[:20]} {u}{long[20:40]} {u}{long[40:60]} {u}{long[60:]}{u}"
+    assert sh.looks_like(shown, long)
+    assert not sh.looks_like(shown.replace("First 30", "First 31"), long)
 
 
 def test_typed_stops_at_the_next_state_row():
@@ -194,6 +224,7 @@ def test_typed_stops_at_the_next_state_row():
 def test_a_prompt_waiting_at_the_bottom():
     assert sh.at_prompt(["PS C:\\Users\\X>", ""]) and sh.at_prompt([state(1), "> "])
     assert sh.at_prompt([state(1), "v"])
+    assert sh.at_prompt(["Jk1 2O26-1O-28 18:17:42 True O ..\\x", "≥ 1"])  # caret read as 1
     assert not sh.at_prompt(["   collected 12 items", "tests/test_x.py ....."])
     assert not sh.at_prompt([])
 
@@ -208,7 +239,9 @@ def test_a_page_from_the_kept_lines_says_their_count():
 
 def test_edit_once_reads_plain_json_and_checks_what_arrived():
     cmd = sh.edit_once("C:\\a\\it's.py", "é\n", "x")
-    assert "$p='C:\\a\\it''s.py'" in cmd and "Get-Clipboard -Raw|ConvertFrom-Json" in cmd
+    # the path resolved from the shell's location, not .NET's process directory
+    assert "$p=Convert-Path -LiteralPath 'C:\\a\\it''s.py' -EA 0" in cmd
+    assert "Get-Clipboard -Raw|ConvertFrom-Json" in cmd and "if(-not $p){'nofile'}" in cmd
     assert "-ne 2 -or $j.new.Length -ne 1" in cmd  # lengths in UTF-16 units, as .NET counts
     assert sh.utf16_len("a😀") == 3
     assert "\n" not in cmd and cmd.isascii()
@@ -217,4 +250,5 @@ def test_edit_once_reads_plain_json_and_checks_what_arrived():
     assert sh.edit_result(["count=1", f"sha256={h[:40]}", h[40:]]) == ("count", 1, h.lower())
     assert sh.edit_result(["count=2"]) == ("count", 2, None)
     assert sh.edit_result(["clip=bad"])[0] == "clip_bad"
+    assert sh.edit_result(["nofile"])[0] == "no_file"
     assert sh.edit_result(["Exception: file not found"])[0] == "unknown"

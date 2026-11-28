@@ -46,11 +46,14 @@ _PROMPT_FN = (
     f"{{$d='..'+$d.Substring($d.Length-{DIR_WIDTH - 2})}}; "
     f"\"{MARK}$global:{VAR}n $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $ok $c $d`n> \" }}"
 )
-# `jk` numbers the lines piped into it from base+1 and, unless paging, keeps them in VAR.
+# `jk` numbers the lines piped into it from base+1 and, unless paging, keeps them in VAR. A
+# string of several lines (a command ending in Out-String) passes Out-String -Stream whole:
+# it is split, else only its first line is numbered and the rest reads as no output at all.
 _FILTER_FN = (
     "function jk { param($b=0, [switch]$p) begin { $n=$b; "
     f"if(-not $p){{ $global:{VAR}=[Collections.Generic.List[string]]::new() }} }} "
-    f"process {{ $n++; if(-not $p){{ $global:{VAR}.Add($_) }}; '{{0,4}} {{1}}' -f $n,$_ }} }}"
+    "process { foreach($l in (\"$_\" -replace '\\r?\\n$' -split '\\r?\\n')) { $n++; "
+    f"if(-not $p){{ $global:{VAR}.Add($l) }}; '{{0,4}} {{1}}' -f $n,$l }} }} }}"
 )
 _COLOURS = ";".join(
     f"{k}='White'"
@@ -93,12 +96,27 @@ UNDO = (
 _STATE = re.compile(
     rf"^\s*{MARK}(\d+)\s+(\d{{4}}-\d\d-\d\d)\s+(\d\d:\d\d:\d\d)\s+(True|False)\s+(-?\d+)(?:\s+(\S.*?))?\s*$"
 )
-# Before the glyphs are learned, Windows OCR reads a state row with digits as lookalikes
-# and spaces dropped: enough of its shape to know the tab is prepared.
-_STATE_LOOSE = re.compile(r"^\s*[I1l|]?A[0-9OIl|!]+\s*[0-9OIl]{4}-[0-9OIl]{2}-[0-9OIl]{2}")
+
+
+def _loose(mark: str) -> str:
+    """The marker as OCR reads it before the glyphs are learned: either case, an I as 1, l
+    or |, and the first letter, when thin, dropped."""
+    look = [re.escape(c.lower() + c.upper() + ("1l|" if c.upper() == "I" else "")) for c in mark]
+    return "".join(f"[{c}]" + ("?" if i == 0 else "") for i, c in enumerate(look))
+
+
+# Before the glyphs are learned, OCR reads a state row with digits as lookalikes and spaces
+# dropped: enough of its shape to know the tab is prepared.
+_STATE_LOOSE = re.compile(
+    rf"^\s*{_loose(MARK)}[0-9OIl|!]+\s*[0-9OIl]{{4}}-[0-9OIl]{{2}}-[0-9OIl]{{2}}"
+)
 # The row under a state row is the input row by construction; its `>` alone in a cell the
-# glyphs do not know yet goes to the engine, which often reads it as `v`.
-_INPUT = re.compile(r"^[>v]\s?(.*)$")
+# glyphs do not know yet goes to the engine, which reads it as `v` or `≥`.
+_INPUT = re.compile(r"^[>v≥]\s?(.*)$")
+# The caret, alone on an empty input row: a cell no glyph names, or, before the glyphs are
+# learned, the engine's 1, l, | or I for a bar.
+_CARET_CELLS = f"1l|I_{UNREADABLE}"
+_CARET = re.compile(rf"^\s*[{_CARET_CELLS}]?\s*$")
 # An empty line is its number alone: the reader trims the space after it.
 _NUMBERED = re.compile(r"^\s{0,3}(\d+)(?: (.*))?$")
 
@@ -155,6 +173,10 @@ def typed(rows: list[str], p: Prompt) -> str | None:
     m = _INPUT.match(rows[p.row + 1])
     if not m:
         return None
+    if _CARET.match(m[1]):
+        # An input wraps only once it fills its row: what shows under an empty one is drawn
+        # over the pane (a notification) or printed by a process left in the background.
+        return ""
     rest = rows[p.row + 2 :]
     stop = next((i for i, r in enumerate(rest) if _STATE.match(r) or _STATE_LOOSE.match(r)), None)
     return m[1] + "".join(rest[:stop])
@@ -185,7 +207,7 @@ def not_a_shell(rows: list[str]) -> str | None:
     return None
 
 
-_PROMPT_END = re.compile(r"(^\s*[>v]\s*$|>\s*$)")
+_PROMPT_END = re.compile(rf"(^\s*[>v≥]|>)\s*[{_CARET_CELLS}]?\s*$")
 
 
 def at_prompt(rows: list[str]) -> bool:
@@ -324,15 +346,19 @@ def utf16_len(s: str) -> int:
 def edit_once(path: str, old: str, new: str) -> str:
     """The command that replaces the one occurrence of old in the file at path by new,
     both read from this machine's clipboard as JSON {"old", "new"} (readable text, never
-    typed or shown). It prints `clip=bad` and writes nothing when the clipboard did not
-    arrive as sent (told by the lengths), else `count=N`, the occurrences of old (ordinal,
+    typed or shown). It prints `nofile` when no file is at path (relative to the shell's
+    location), `clip=bad` and writes nothing when the clipboard did not arrive as sent
+    (told by the lengths), else `count=N`, the occurrences of old (ordinal,
     overlapping ones counted), and only when N is 1 writes the file (UTF-8, its BOM kept
     or not; in a CRLF file, old and new given with LF take CRLF) and prints `sha256=` and
     the file's new hash."""
     q = path.replace("'", "''")
+    # .NET resolves a relative path against the process's directory, not the shell's
+    # location: the path is resolved by PowerShell first, and a missing file said so.
     return (
-        f"$j=Get-Clipboard -Raw|ConvertFrom-Json; $p='{q}'; "
-        f"if($j.old.Length -ne {utf16_len(old)} -or $j.new.Length -ne {utf16_len(new)})"
+        f"$j=Get-Clipboard -Raw|ConvertFrom-Json; $p=Convert-Path -LiteralPath '{q}' -EA 0; "
+        "if(-not $p){'nofile'} "
+        f"elseif($j.old.Length -ne {utf16_len(old)} -or $j.new.Length -ne {utf16_len(new)})"
         "{'clip=bad'} else { $b=[IO.File]::ReadAllBytes($p); "
         "$m=$b.Length -ge 3 -and $b[0] -eq 239 -and $b[1] -eq 187 -and $b[2] -eq 191; "
         "$t=[IO.File]::ReadAllText($p); $o=$j.old; $w=$j.new; "
@@ -356,9 +382,11 @@ _SHA = re.compile(r"sha256=([0-9A-Za-z]{64})")
 
 
 def edit_result(lines: list[str]) -> tuple[str, int | None, str | None]:
-    """What an edit_once command printed: ('clip_bad' | 'count' | 'unknown', the count of
-    occurrences, the new SHA-256 as read, lowercased)."""
+    """What an edit_once command printed: ('no_file' | 'clip_bad' | 'count' | 'unknown', the
+    count of occurrences, the new SHA-256 as read, lowercased)."""
     text = "".join("".join(ln.split()) for ln in lines)
+    if "nofile" in text and _COUNT.search(text) is None:
+        return "no_file", None, None
     if "clip=bad" in text:
         return "clip_bad", None, None
     c = _COUNT.search(text)
@@ -370,12 +398,21 @@ def edit_result(lines: list[str]) -> tuple[str, int | None, str | None]:
 
 def write_file(path: str) -> str:
     """The command that writes this machine's clipboard to path as UTF-8 without a BOM,
-    the text as it is, and prints the file's SHA-256."""
+    the text as it is, and prints the file's SHA-256; or prints `nofolder` and writes
+    nothing when the folder it goes in does not exist (Set-Content's own error would be
+    read as a hash that does not match)."""
     q = path.replace("'", "''")
     return (
+        f"$d=Split-Path -LiteralPath '{q}'; "
+        "if($d -and -not(Test-Path -LiteralPath $d)){'nofolder'} else { "
         f"Get-Clipboard -Raw | Set-Content -NoNewline -Encoding utf8 -LiteralPath '{q}'; "
-        f"(Get-FileHash -Algorithm SHA256 -LiteralPath '{q}').Hash"
+        f"(Get-FileHash -Algorithm SHA256 -LiteralPath '{q}').Hash }}"
     )
+
+
+def no_folder(lines: list[str]) -> bool:
+    """Whether a write_file command found no folder to write in."""
+    return "nofolder" in "".join("".join(ln.split()) for ln in lines)
 
 
 def sha256(text: str) -> str:
@@ -405,8 +442,10 @@ def looks_like(a: str, b: str) -> bool:
     # A cell no glyph names is no typed character (every printable one is learned): the
     # scrollbar's thumb beside a row that reaches the edge, or the cursor: a sent line
     # read as `| w <?>here` would otherwise be refused. Each stands for one character or none.
+    # A line that wraps leaves one at the end of every full row, after a blank cell, beside
+    # the scrollbar: those come on top of the few allowed anywhere.
     holes = fa.count(UNREADABLE)
-    if not 0 < holes <= MAX_HOLES:
+    if not 0 < holes <= MAX_HOLES + a.count(f" {UNREADABLE}"):
         return False
     pattern = ".?".join(re.escape(part) for part in fa.split(UNREADABLE))
     return re.fullmatch(pattern, fb, re.DOTALL) is not None

@@ -406,6 +406,34 @@ def tab(frame: Frame) -> int | None:
     return _tab(a[:, :, :3])
 
 
+@dataclass(frozen=True)
+class Strip:
+    """A dark Windows Terminal's tab strip: its rows (bottom inclusive), where its first tab
+    starts, how wide every tab is and which one is selected."""
+
+    top: int
+    bottom: int
+    left: int
+    width: int
+    selected: int
+
+    def at(self, x: int) -> int | None:
+        """The tab under column x; None left of the first."""
+        return None if x < self.left else (x - self.left) // self.width
+
+
+def strip(frame: Frame) -> Strip | None:
+    """The tab strip of a dark Windows Terminal near the top of the frame, as `tab` finds
+    it; None when none is seen."""
+    a = np.frombuffer(frame.bgra, np.uint8).reshape(frame.height, frame.width, 4)
+    found = _tab_span(a[:, :, :3])
+    if found is None:
+        return None
+    y0, y1, x0, x1 = found
+    k = _index(x0, x1)
+    return None if k is None else Strip(y0, y1, x0 - k * (x1 - x0), x1 - x0, k)
+
+
 def _strip(grey: np.ndarray) -> tuple[int, int, float, float] | None:
     """The tab strip in the rows' typical greys (grey: each row's commonest): the first run of
     TAB_H rows of one dark grey with the body, darker still, right under it; its first and
@@ -430,17 +458,18 @@ def _strip(grey: np.ndarray) -> tuple[int, int, float, float] | None:
 
 def _tab(px: np.ndarray) -> int | None:
     span = _tab_span(px)
-    if span is None:
-        return None
-    x0, x1 = span
+    return None if span is None else _index(span[2], span[3])
+
+
+def _index(x0: int, x1: int) -> int | None:
     k = round(x0 / (x1 - x0))
     # equal tabs from a small margin at the left: a cut-out elsewhere is no tab (a pop-up
     # over the strip leaves a piece of the selected one)
     return k if 0 <= x0 - k * (x1 - x0) <= TAB_MARGIN else None
 
 
-def _tab_span(px: np.ndarray) -> tuple[int, int] | None:
-    """The selected tab's columns, x1 exclusive."""
+def _tab_span(px: np.ndarray) -> tuple[int, int, int, int] | None:
+    """The strip's first and last row and the selected tab's columns, x1 exclusive."""
     h, w = px.shape[:2]
     top = px[: max(1, int(h * TAB_AREA))]
     # each row's commonest grey: the strip's on its rows, a wide selected tab, or one the
@@ -471,4 +500,4 @@ def _tab_span(px: np.ndarray) -> tuple[int, int] | None:
         open_below = float(body[last + 3, x0:x1].mean()) >= TAB_FILL
         if left and right and fill >= TAB_FILL and open_below:
             found.append((x0, x1))
-    return found[0] if len(found) == 1 else None
+    return (y0, y1, *found[0]) if len(found) == 1 else None

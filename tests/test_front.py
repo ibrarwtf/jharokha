@@ -141,6 +141,13 @@ def test_the_selected_terminal_tab_is_counted_from_the_left(top):
     assert front.tab(frame(terminal(8, 2, width=110, top=top))) == 2
 
 
+def test_the_strip_places_every_tab_by_its_column():
+    s = front.strip(frame(terminal(4, 2, top=58)))
+    assert s is not None and (s.top, s.bottom, s.selected, s.width) == (58, 95, 2, 200)
+    assert [s.at(x) for x in (5, 10, 209, 210, 650)] == [None, 0, 0, 1, 3]
+    assert front.strip(frame(paint("bottom", LARGE, [1], active=1))) is None
+
+
 def test_a_retitled_tab_is_the_same_tab():
     px = terminal(3, 1)
     px[14:24, 250:400] = TITLE  # a longer title on the selected tab
