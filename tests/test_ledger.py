@@ -15,6 +15,7 @@ from mcp import Client
 
 from jharokha.core import apps, ledger
 from jharokha.core.ledger import Gate, Ledger, Observer, Sight, Store, Watcher
+from jharokha.core.models import Line, Word
 from jharokha.core.screen import Screen
 from jharokha.core.session import Session
 from jharokha.core.shell import MARK
@@ -170,12 +171,11 @@ def test_a_frame_is_read_only_once_changed_and_then_settled(tmp_path: Path) -> N
     for _ in range(3):
         assert o.frame(frame(src)) == "same"
     assert src.ocr_calls == calls  # an unchanged screen reads nothing
-    focus = [e for e in o.store.entries() if e["kind"] == "focus"]
-    assert len(focus) == 1
+    assert o.store.entries() == []  # a screen no app knows names nothing to write
     src.items.append(("a new line", 10, 70))
     assert o.frame(frame(src)) == "moving"
     assert o.frame(frame(src)) == "read"
-    assert len(o.store.entries()) == 1  # the same app and title: no new focus
+    assert src.ocr_calls > calls
 
 
 def test_messages_seen_again_and_titles_read_twice_are_stored_once(tmp_path: Path) -> None:
@@ -281,3 +281,26 @@ def test_the_second_engine_stops_for_a_tool_call_a_few_boxes_at_a_time() -> None
     calls["waiting"] = True
     with pytest.raises(ledger.Yielded):
         y.reread(None, [(0, 0, 1, 1)] * 20)  # type: ignore[arg-type]
+
+
+def test_tabs_joined_into_one_line_are_split_at_their_close_buttons() -> None:
+    words = ("Tide", "tables", "X", "Harbour", "map", "X", "+")
+    boxes = [(10, 4, 30, 12), (44, 4, 40, 12), (90, 4, 8, 12), (120, 4, 50, 12)]
+    boxes += [(174, 4, 26, 12), (210, 4, 8, 12), (230, 4, 8, 12)]
+    joined = Line(
+        " ".join(words),
+        (10, 4, 228, 12),
+        tuple(Word(t, b) for t, b in zip(words, boxes, strict=True)),
+    )
+    got = ledger._tabs([joined])
+    assert [t.text for t in got] == ["Tide tables", "Harbour map"]
+    assert got[1].box == (120, 4, 80, 12)
+
+
+def test_an_unknown_screen_between_two_looks_at_one_app_writes_nothing(tmp_path: Path) -> None:
+    s = store(tmp_path, Clock())
+    o = Observer(None, s)  # type: ignore[arg-type]
+    o.saw(Sight("browser", "page", title="Tide tables", host="tides.example"))
+    o.saw(Sight("generic", "screen"))
+    o.saw(Sight("browser", "page", title="Tide tables", host="tides.example"))
+    assert [e.get("title") for e in s.entries()] == ["Tide tables"]

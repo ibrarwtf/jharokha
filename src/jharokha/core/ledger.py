@@ -46,7 +46,7 @@ from typing import Any, cast
 from jharokha.core import listread, readers
 from jharokha.core import shell as sh
 from jharokha.core.locate import unwrapped
-from jharokha.core.models import Box, Frame, Line, inside, union, within
+from jharokha.core.models import Box, Frame, Line, Word, inside, union, within
 from jharokha.core.screen import Screen, ScreenError, Source
 from jharokha.core.session import Session, Where
 from jharokha.core.text import clean, fold, looks_locked, reading_order, wrap_untrusted
@@ -274,10 +274,33 @@ def _text_of(lines: list[Line]) -> str:
     return _cut(" ".join(ln.text for ln in reading_order(lines)), 120)
 
 
+def _tabs(lines: list[Line]) -> list[Line]:
+    """Each tab's title on its own: OCR joins neighbouring tabs into one line, split at the
+    close buttons (`X`) between them."""
+    out: list[Line] = []
+    for ln in lines:
+        part: list[Word] = []
+        for w in (*ln.words, None):
+            if w is None or w.text in _CLOSE:
+                if part:
+                    text = " ".join(x.text for x in part)
+                    out.append(Line(text, union(x.box for x in part), tuple(part)))
+                part = []
+            else:
+                part.append(w)
+        if not ln.words:
+            out.append(ln)
+    return [ln for ln in out if ln.text.strip(" +")]
+
+
+_CLOSE = {"X", "x", "×", "+"}
+
+
 def _browser_tab(frame: Frame, lines: list[Line], box: Box) -> str:
     """The selected tab's title: the tab whose background is the toolbar's colour (the
     pixels just under the strip), as browsers draw the selected one."""
-    if not lines:
+    tabs = _tabs(lines)
+    if not tabs:
         return ""
     img = frame.image()
     below = min(frame.height - 1, box[1] + box[3] + 4)
@@ -290,7 +313,7 @@ def _browser_tab(frame: Frame, lines: list[Line], box: Box) -> str:
         assert isinstance(a, tuple) and isinstance(b, tuple)
         return sum(abs(int(u) - int(v)) for u, v in zip(a[:3], b[:3], strict=True))
 
-    return _cut(min(lines, key=off).text, 120)
+    return _cut(min(tabs, key=off).text.strip(" ,'"), 120)
 
 
 def _terminal_tab(frame: Frame, lines: list[Line]) -> str:
@@ -357,7 +380,8 @@ def look(
         if placed:
             sight.title = _browser_tab(frame, inside(lines, placed[0]), placed[0])
         url = ident.facts.get("url", "")
-        m = re.match(r"(?:[a-z]*://)?([^/\s]+)", url.strip())
+        # OCR adds a letter in front of the scheme at times (`Jhttps://`).
+        m = re.match(r"(?:\S*?://)?([^/\s]+)", url.strip())
         sight.host = _cut(m[1], 80) if m else ""
     return sight
 
@@ -473,7 +497,9 @@ class Observer:
         """Writes what sight holds that is new; how many entries."""
         n = 0
         app = sight.app or "unknown"
-        if not sight.partial:
+        # A screen no app definition knows (a menu, a preview over the taskbar) names nothing
+        # and passes: it is not written, and the app it was over is not written again.
+        if not sight.partial and not (sight.app == "generic" and not sight.title):
             here = (f"{app}.{sight.view}" if sight.view else app, sight.title)
             if self.focus is None or self.focus[0] != here[0] or not _alike(self.focus[1], here[1]):
                 entry = {"kind": "focus", "app": app, "view": sight.view, "title": sight.title}
