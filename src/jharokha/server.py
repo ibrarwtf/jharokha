@@ -36,6 +36,8 @@ from jharokha.core.capture import Capture, outcome
 from jharokha.core.executor import SessionExecutor
 from jharokha.core.guard import Policy
 from jharokha.core.identify import THRESHOLD, Identity
+from jharokha.core.ledger import Ledger
+from jharokha.core.ledger import recent as ledger_recent
 from jharokha.core.locate import Hit, Miss, locate, unwrapped
 from jharokha.core.locate import locator as parse_locator
 from jharokha.core.models import Box, Frame, Line, Point, WindowInfo, inside, within
@@ -249,6 +251,7 @@ def build_server(
     window_title: str | None = None,
     capture: Path | None = None,
     keep: Path | None = None,
+    ledger: Ledger | None = None,
 ) -> MCPServer:
     """trace, when enabled, gets a record of every input that reached the input guard: what
     was sent, or the error that stopped it. actions are what jharokha_do runs (default the
@@ -256,7 +259,9 @@ def build_server(
     one is open: one session a server, so no tool takes it. capture, a directory, gets each
     distinct frame a tool or action step read (core.capture). keep, a directory, holds the
     taskbar icons' pictures learnt (core.front.Places, core.environment) across runs, in a
-    file named by a hash of the window's title; only with allow_input, the only use of them."""
+    file named by a hash of the window's title; only with allow_input, the only use of them.
+    ledger (core.ledger), when given, keeps its watcher off the window while a tool runs,
+    gets a line for each act and do, and is read by jharokha_recent."""
     screen = Screen(source)
     frames = Capture(capture)
     session = Session(screen, catalog or apps.catalog(), frames)
@@ -401,8 +406,11 @@ def build_server(
         fn.__doc__ = " ".join((fn.__doc__ or "").split()) + " " + UNTRUSTED
         if allow_input:  # the front is only checked before input
             fn = looked(fn)
+        fn = _captured(fn, frames) if frames.enabled else fn
+        if ledger is not None:
+            fn = ledger.around(fn)
         mcp.add_tool(
-            _guard(_captured(fn, frames) if frames.enabled else fn),
+            _guard(fn),
             name=fn.__name__,
             annotations=annotations,
             structured_output=False,
@@ -1654,4 +1662,33 @@ def build_server(
         jharokha_screenshot,
     ):
         tool(fn)
+    if ledger is not None:
+        add_recent(mcp, ledger)
+        ledger.start(source, session, window_title)
     return mcp
+
+
+def add_recent(mcp: MCPServer, ledger: Ledger) -> None:
+    """jharokha_recent: the ledger's lines. Not through tool(): it reads no frame, so it is
+    no look at the screen for the input guard, and it needs no gate."""
+
+    def jharokha_recent(
+        since: str | int | None = None, app: str | None = None, text: str | None = None
+    ) -> str:
+        """What happened in the session while you were not looking, as jharokha saw it:
+        the app in front and its title, terminal commands with exit codes, Teams messages,
+        mails, and jharokha's own act and do calls. since: a clock time ('14:00') or
+        minutes ago (default 60); app: terminal, teams, outlook, browser; text: lines
+        holding it. Time-ordered lines, capped."""
+        try:
+            return ledger_recent(ledger.store, since, app, text)
+        except ValueError as e:
+            raise ScreenError("bad_argument", str(e)) from None
+
+    jharokha_recent.__doc__ = " ".join((jharokha_recent.__doc__ or "").split()) + " " + UNTRUSTED
+    mcp.add_tool(
+        _guard(jharokha_recent),
+        name="jharokha_recent",
+        annotations=READ_ONLY,
+        structured_output=False,
+    )
