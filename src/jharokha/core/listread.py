@@ -235,13 +235,17 @@ class _Row:
 
 def _text(lines: Iterable[Line]) -> str:
     s = " ".join(" ".join(clean(ln.text) for ln in lines).split())
-    return _CLOCKISH.sub(lambda m: m.group().translate(_CLOCK_FOLD), s)
+    s = _CLOCKISH.sub(lambda m: m.group().translate(_CLOCK_FOLD), s)
+    return _SPLIT_CLOCK.sub(r"\1\2", s)
 
 
 # A clock with digits OCR read as letters (`10:5g`, `g:ll`), which would otherwise not start
 # a message. No word is made of these letters around a colon.
 _CLOCKISH = re.compile(r"(?<!\S)[\dOoIl|gq]{1,2}:[\dOoIl|gq]{2}(?!\S)")
 _CLOCK_FOLD = str.maketrans("OoIl|gq", "0011199")
+# A header's clock OCR split after its first digit (`Ana Alder 1 5:09`), at the end of a row
+# as a stamp ends one.
+_SPLIT_CLOCK = re.compile(r"(?<=[^\d\s] )([12]) (\d:[0-5]\d)$")
 
 
 def _rows(

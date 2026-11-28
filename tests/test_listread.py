@@ -680,3 +680,8 @@ def test_a_word_in_front_of_a_time_is_no_event():
     got = messages(rows)
     assert all(it.sender == "Ana Alder" for it in got)
     assert got[-1].text.endswith("at 14:30 works for me")
+
+
+def test_a_headers_clock_split_by_ocr_is_joined():
+    got = messages([("Ana Alder 1 5:09", 540, 100), ("quick call?", 551, 116)])
+    assert [(it.sender, it.time, it.text) for it in got] == [("Ana Alder", "15:09", "quick call?")]
