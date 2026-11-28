@@ -366,9 +366,12 @@ class Places:
                 self.env.drop(kind, pic)
                 self.env.drop(kind, app)
                 self._known, self._seen, self._found, self._at_bar = {}, {}, {}, None
-            elif pic is None and app in self._found and not self._found[app][1]:
-                self.env.drop(kind, app)  # a kept picture of it elsewhere: not its icon now
+            elif pic is None and app in self._found:
+                # its picture over another icon: that is not its icon now, or the text
+                # misread; either way the picture and its place are suspect
+                self.env.drop(kind, app)
                 del self._found[app]
+                self._known = {k: v for k, v in self._known.items() if v[0] != app}
             elif pic == app and not self.env.trusted(kind, app):
                 # the icon held while no server ran: one sure reading confirms what two
                 # readings apart taught then

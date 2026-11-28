@@ -249,6 +249,13 @@ def test_a_kept_picture_found_elsewhere_than_its_app_in_front_is_dropped(tmp_pat
     assert q.where(f, fr) == {"beta": centre(1)}
     q.learn(f, "beta", 0.9, 0.0, fr)
     assert "beta" not in q.env.keys("taskbar-large")
+    # a picture learnt this run too (learnt from an icon the text misread twice): dropped
+    # with its place
+    p = front.Places()
+    taught(p, ["alpha", "beta"])
+    fr, f = taskbar(["other", "beta"], "other")
+    p.learn(f, "beta", 0.9, 40.0, fr)
+    assert "beta" not in p.env.keys("taskbar-large") and "beta" not in p.where(f, fr)
 
 
 @pytest.mark.parametrize("scale", [LARGE, SMALL])
