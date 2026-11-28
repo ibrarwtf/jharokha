@@ -83,7 +83,7 @@ from functools import cache
 from importlib import resources
 from typing import TYPE_CHECKING, Any, Protocol
 
-from jharokha.core import guard, listread, readers
+from jharokha.core import guard, listread, readers, stitch
 from jharokha.core import shell as sh
 from jharokha.core.apps import GENERIC
 from jharokha.core.guard import Policy
@@ -1153,14 +1153,23 @@ class Runner:
         step, grow = ticks, abs(int(p.get("max_ticks", 0)))
         until = p.get("until")
         got: list[Any] = []
-        gaps = 0  # reads that shared no item with the read before
+        gaps = 0  # screens not lined up with, or sharing no item with, the one before
+        # A thread's screens joined by how far the pixels moved (core.stitch); other lists,
+        # or a source without pixels, merged by their items' text.
+        joined: stitch.Stitch | None = None
         last_seen: tuple[str, ...] | None = None
         n = still = last = 0  # last: the stride scrolled last
         waited = False
         why = f"{most} scrolls"
         for n in range(most + 1):
             snap = self._look()
-            if p.get("collect"):
+            if p.get("collect") and self._stitches(snap, p):
+                if joined is None:
+                    box = self._box(snap, p["region"])
+                    joined = stitch.Stitch(box, self._inner(snap, p), up=ticks > 0)
+                joined.add(snap.frame, self._pool(snap, p))  # type: ignore[arg-type]
+                gaps = joined.gaps
+            elif p.get("collect"):
                 its = self._items(snap, p)
                 # Scrolling up (ticks > 0) reads further up: what is read now comes first.
                 got, overlapped = _merge(its, got) if ticks > 0 else _merge(got, its)
@@ -1205,7 +1214,7 @@ class Runner:
                 self.ex.settle(box)  # give a list that is loading more a moment longer
             if n == most:
                 if until:
-                    self._partial(got, p)
+                    self._partial(joined.items() if joined else got, p)
                     raise _Fail(f"scrolled {most} times and {_describe(until)} did not hold")
                 break
             self._guard(snap)
@@ -1220,13 +1229,14 @@ class Runner:
             # by more than the way already come.
             step = max(-grow, min(grow, step * 2)) if grow else step
         if p.get("collect"):
+            got = joined.items() if joined else got
             self._store(p["collect"], self._mapped(got), p)
             self.res.fields["stopped"] = why
             if gaps:
                 self.res.fields["gaps"] = gaps
                 self.res.fields["warning"] = (
-                    f"{gaps} times a screen shared no item with the one before it: items "
-                    "between them may be missing (the list moved more than a screen)"
+                    f"{gaps} times a screen could not be lined up with the one before it: "
+                    "items between them may be missing (the list moved more than a screen)"
                 )
         return f"{n} scrolls, stopped: {why}" + (f", {gaps} gaps" if gaps else "")
 
@@ -1286,10 +1296,20 @@ class Runner:
         jharokha_read format=items gives for it."""
         box = self._box(snap, p["region"])
         info = self._info(snap).get(p["region"], RegionInfo())
-        inner = list(info.inner)
+        inner = self._inner(snap, p)
+        return readers.items(info.reader, self._pool(snap, p), box, info.kind, inner, snap.frame)
+
+    def _inner(self, snap: Snapshot, p: dict[str, Any]) -> list[Box]:
+        """The regions nested in the step's region, and the one it excludes: left out."""
+        inner = list(self._info(snap).get(p["region"], RegionInfo()).inner)
         if p.get("exclude"):
             inner.append(self._box(snap, p["exclude"]))
-        return readers.items(info.reader, self._pool(snap, p), box, info.kind, inner, snap.frame)
+        return inner
+
+    def _stitches(self, snap: Snapshot, p: dict[str, Any]) -> bool:
+        """Whether the step's region is a thread whose screens are joined by their pixels."""
+        info = self._info(snap).get(p["region"], RegionInfo())
+        return snap.frame is not None and info.reader == "list" and info.kind == "messages"
 
     def _store(
         self, into: str, its: list[Any], p: dict[str, Any], shaky: set[int] | None = None
