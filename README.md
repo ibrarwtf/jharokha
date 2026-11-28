@@ -62,6 +62,9 @@ An action is a checked sequence of steps run by `jharokha_do` (`src/jharokha/app
 | `teams.new {chat}`, `teams.latest {chat, n}` | What came into a chat since its last check; the newest messages on screen. |
 | `<app>.switch {window}` | Bring an app forward by its taskbar icon; when the icon opens a picker of the app's windows, the one titled like `window`. |
 | `browser.goto`, `browser.click_sequence` | Go to a URL; click buttons in order. |
+| `browser.click {text, near, nth, expect}` | Click a text on the page; near or nth picks one of several alike. Says what it clicked and whether the page changed; a label such as Save or Delete needs `allow="irreversible"`. |
+| `browser.fill {field, text}` | Type into the field named by its label or placeholder, replacing what it holds, and read the text back from it. Never presses Enter. |
+| `browser.read {pages}`, `browser.table {start}` | The page's text, scrolled down a screen at a time, each line once; a table or grid as header and rows, cells as read, those a second engine reads otherwise listed as unsure. |
 
 ## Input safety
 

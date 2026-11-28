@@ -877,6 +877,8 @@ def build_server(
         for a in session.catalog.apps.values():
             p = a.input_policy
             policy = {"newline": p.newline, "irreversible_keys": sorted(p.irreversible_keys)}
+            if p.irreversible_labels:
+                policy["irreversible_labels"] = sorted(p.irreversible_labels)
             views = []
             for vw in a.views.values():
                 regions = [
@@ -1501,16 +1503,18 @@ def build_server(
         """Run an action: a named, checked sequence of steps in one call, with a structured
         result, such as teams.messages {chat, from, to}, teams.latest {chat, n},
         teams.draft {chat, text}, teams.send {chat},
-        outlook.unread {folder}, browser.goto {url}, terminal.run {command, timeout_s}
+        outlook.unread {folder}, browser.goto {url}, browser.click {text}, browser.fill
+        {field, text}, browser.read, browser.table, terminal.run {command, timeout_s}
         (a command's output, exit code and status), terminal.read_file {path, from,
         count} (a page of numbered lines), terminal.write_file {path, text} (from this
         machine's clipboard, checked by SHA-256; nothing of it typed);
         jharokha_apps lists them all with their arguments. args is a JSON object. A step
-        that would send or submit (Enter in Teams or a browser, Ctrl+Enter or Alt+S in
-        Outlook: the app's policy) is refused before anything is sent (irreversible) unless
-        allow='irreversible', which you pass only when the user asked for exactly that;
-        commands and file writes need nothing. Guarded as act: wrong_app, front_changed,
-        input_leased, user_active (each input first waits up to 60 s for the user to stop).
+        that would send or submit (Enter in Teams or a browser, a page's Save or Delete,
+        Ctrl+Enter or Alt+S in Outlook: the app's policy) is refused before anything is
+        sent (irreversible) unless allow='irreversible', which you pass only when the user
+        asked for exactly that; commands and file writes need nothing. Guarded as act:
+        wrong_app, front_changed, input_leased, user_active (each input first waits up to
+        60 s for the user to stop).
         dry_run=true shows the plan and sends nothing; it is all that works without
         --allow-input. Returns JSON: ok, fields, items, lines, output, exit_code;
         on failure failed {step, reason, code, candidates} and the steps done (read the

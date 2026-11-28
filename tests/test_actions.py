@@ -50,6 +50,10 @@ def test_builtin_actions_parse():
         "outlook.open",
         "browser.goto",
         "browser.click_sequence",
+        "browser.click",
+        "browser.fill",
+        "browser.read",
+        "browser.table",
     }
     assert acts["teams.draft"].newline is None
     assert acts["teams.draft"].steps[-1].params["newline"] == "shift+enter"
