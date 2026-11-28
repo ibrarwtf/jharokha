@@ -70,7 +70,8 @@ def shift(a: Frame, b: Frame, view: Box) -> int | None:
         return 0
     fixed = still & busy_a & busy_b
     busy_a, busy_b = busy_a & ~fixed, busy_b & ~fixed
-    best: tuple[float, int] | None = None
+    padded = np.pad(sb, ((1, 1), (0, 0)), mode="edge")
+    best: tuple[tuple[int, int], int] | None = None
     for d in _candidates(sa, sb, busy_a, busy_b, fixed):
         lo, hi = max(0, d), min(h, h + d)  # rows of a whose row y - d lies in b
         if hi - lo <= 0:
@@ -80,12 +81,19 @@ def shift(a: Frame, b: Frame, view: Box) -> int | None:
         rows = look.any(axis=1)
         if rows.sum() < _LEAST:
             continue
-        diff = np.abs(sa[lo:hi] - sb[lo - d : hi - d])
-        mean = (diff * look).sum(axis=1)[rows] / look.sum(axis=1)[rows]
+        # Teams lays some rows out a pixel off the rest after a scroll: each row is
+        # matched a pixel either side too.
+        means = []
+        for e in (-1, 0, 1):
+            diff = np.abs(sa[lo:hi] - padded[lo - d + e + 1 : hi - d + e + 1])
+            means.append((diff * look).sum(axis=1)[rows] / look.sum(axis=1)[rows])
+        mean = np.min(means, axis=0)
         # Most rows matching, not the best share: a shift of nearly a screen leaves a
         # sliver that matches by chance.
         score = float((mean <= _ROW).mean())
-        matched = float((mean <= _ROW).sum())
+        # The slack decides whether it matches, the rows matching exactly which of the
+        # shifts a pixel apart it is.
+        matched = (int((means[1] <= _ROW).sum()), int((mean <= _ROW).sum()))
         if score >= _MATCH and (best is None or matched > best[0]):
             best = (matched, d)
     return best[1] if best else None
