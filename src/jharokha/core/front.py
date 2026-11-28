@@ -20,6 +20,7 @@ from typing import Any
 
 import numpy as np
 
+from jharokha.core.environment import REJECT, Environment, crop
 from jharokha.core.guard import EXPECT_CONFIDENCE, GENERIC
 from jharokha.core.models import Frame
 
@@ -250,8 +251,6 @@ class Places:
     there, or of that app elsewhere, drops it."""
 
     def __init__(self, path: Path | None = None) -> None:
-        from jharokha.core.environment import Environment
-
         self._layout: tuple[str, int, bool] | None = None
         self._known: dict[int, tuple[str, int]] = {}  # bar x -> app, bar width
         # places read surely but not learnt yet: x -> app, bar width, sightings, last one's time
@@ -261,6 +260,7 @@ class Places:
         self._frame: Frame | None = None
         self._found: dict[str, tuple[int, bool]] = {}
         self._at_bar: str | None = None
+        self._bar_scores: dict[str, float] = {}  # each picture's score over the bar
 
     @staticmethod
     def _key(f: Front) -> tuple[str, int, bool]:
@@ -287,16 +287,19 @@ class Places:
         run to where their icons are now. Once per frame; app, where and learn call it."""
         if frame is None or frame is self._frame:
             return
-        self._frame, self._found, self._at_bar = frame, {}, None
+        self._frame, self._found, self._at_bar, self._bar_scores = frame, {}, None, {}
         if f is None or f.x is None or not self.env.keys(self.kind(f)):
             return
         self._relayout(f)
         hits: dict[str, list[tuple[int, bool]]] = {}
         for x in (f.x, *f.dots):
             x0, y0, w, h = icon_box(f, x)
-            m = self.env.find(
+            best = self.env.best(
                 self.kind(f), frame, (x0 - PLAY_X, y0 - PLAY_Y, w + 2 * PLAY_X, h + 2 * PLAY_Y)
             )
+            if x == f.x:
+                self._bar_scores = {k: v[0] for k, v in best.items()}
+            m = self.env.choose(self.kind(f), best)
             if m is not None:
                 hits.setdefault(m.key, []).append((x, m.trusted))
                 if x == f.x:
@@ -314,9 +317,10 @@ class Places:
 
     def app(self, f: Front | None, frame: Frame | None = None) -> str | None:
         """The app learnt at the bar's place on f; None when the place is not known yet, or
-        frame shows the bar under an icon that is not that app's picture (another app's icon
-        moved there, or its own under something the picture does not match): the text
-        decides then."""
+        frame shows the bar under an icon that is surely not that app's picture (another
+        app's icon moved there, or its own under something the picture does not match): the
+        text decides then. A picture unsure there (alike to another icon) leaves the place
+        to decide, as before pictures."""
         self.look(f, frame)
         if f is None or f.x is None or self._key(f) != self._layout:
             return None
@@ -324,8 +328,8 @@ class Places:
         if k is None:
             return None
         app = self._known[k][0]
-        if frame is not None and frame is self._frame and self._at_bar != app:
-            if app in self.env.keys(self.kind(f)):
+        if frame is not None and frame is self._frame and app in self._bar_scores:
+            if self._bar_scores[app] < REJECT:
                 return None
         return app
 
@@ -403,8 +407,6 @@ class Places:
 
     def _keep(self, f: Front, app: str, frame: Frame | None) -> None:
         """The icon over the bar on frame kept as app's picture, its badge corner left out."""
-        from jharokha.core.environment import crop
-
         if frame is None or f.x is None:
             return
         px = crop(frame, icon_box(f, f.x))

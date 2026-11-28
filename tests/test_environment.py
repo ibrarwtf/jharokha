@@ -276,3 +276,9 @@ def test_a_known_place_whose_picture_is_not_over_the_bar_decides_nothing():
     fr, f = taskbar(["other", "beta"], "other")
     assert p.app(f, fr) is None
     assert p.app(f) == "alpha"  # without the frame, the place alone (as before pictures)
+
+
+def test_a_blank_crop_is_no_picture():
+    env = Environment()
+    blank = np.full((36, 36, 3), 238, np.uint8)
+    assert not env.learn("icon", "none", blank) and env.keys("icon") == []

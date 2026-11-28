@@ -39,6 +39,10 @@ TOL = 48
 # mask, falls well short on one of them.
 ACCEPT = 0.85
 MARGIN = 0.15  # the best picture must beat any other of its kind in the region by this much
+# A picture scored below this is surely not what the region shows: another icon scores
+# well under it, the same icon (overlays aside) well over it.
+REJECT = 0.5
+MIN_INK = 20  # pixels: less ink than this is no picture to find (a blank spot)
 SAMPLE = 200  # pixels of a picture's ink, and of its plain part, compared at most
 FORMAT = 1
 
@@ -132,17 +136,22 @@ class Environment:
 
     def learn(
         self, kind: str, key: str, picture: np.ndarray, mask: np.ndarray | None = None
-    ) -> None:
+    ) -> bool:
         """Keeps picture (h, w, 3, blue first, a plain border round it) as key of kind,
         trusted; mask (h, w) picks the pixels compared, default all. Pixels outside mask
-        are painted the border's colour: what is not compared is not kept."""
+        are painted the border's colour: what is not compared is not kept. False, and
+        nothing kept, for a picture with too little ink or no plain part to tell it by."""
         m = np.ones(picture.shape[:2], bool) if mask is None else mask.astype(bool)
         px = picture.astype(np.uint8).copy()
         edge = np.concatenate([px[0], px[-1], px[1:-1, 0], px[1:-1, -1]])
         px[~m] = np.median(edge, axis=0).astype(np.uint8)
-        self._pics.setdefault(kind, {})[key] = _Picture(px, m)
+        p = _Picture(px, m)
+        if p.ink.sum() < MIN_INK or not p.plain.any():
+            return False
+        self._pics.setdefault(kind, {})[key] = p
         self._trusted.add((kind, key))
         self._save()
+        return True
 
     def confirm(self, kind: str, key: str) -> None:
         """Trusts a picture kept from an earlier run: the caller saw it hold this run."""
@@ -175,7 +184,11 @@ class Environment:
     def find(self, kind: str, frame: Frame, region: Box) -> Match | None:
         """The one picture of kind found in region: scored ACCEPT or better and MARGIN
         ahead of every other; None when none is, or two are too alike to tell."""
-        got = sorted(self.best(kind, frame, region).items(), key=lambda kv: -kv[1][0])
+        return self.choose(kind, self.best(kind, frame, region))
+
+    def choose(self, kind: str, best: dict[str, tuple[float, Box]]) -> Match | None:
+        """find's choice among best's scores (a caller that wants the scores too)."""
+        got = sorted(best.items(), key=lambda kv: -kv[1][0])
         if not got or got[0][1][0] < ACCEPT:
             return None
         if len(got) > 1 and got[1][1][0] > got[0][1][0] - MARGIN:
