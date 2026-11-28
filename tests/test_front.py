@@ -3,8 +3,6 @@ on painted taskbars at two scales, at the top and the bottom."""
 
 from __future__ import annotations
 
-import json
-
 import numpy as np
 import pytest
 
@@ -218,50 +216,6 @@ def test_a_moved_or_rescaled_taskbar_forgets_its_places():
     assert p.app(bar(300, width=12)) is None  # the smaller scale: other places
     p.learn(bar(300, width=12), "outlook", 0.9, 40.0)
     assert p.app(bar(300)) is None
-
-
-def taught(path) -> None:
-    p = front.Places(path)
-    for t in (0.0, 20.0):
-        p.learn(bar(300), "teams", 0.9, t)
-        p.learn(bar(200), "terminal", 0.9, t)
-
-
-def test_places_kept_across_runs_only_guide_a_click_until_confirmed(tmp_path):
-    path = tmp_path / "places.json"
-    taught(path)
-    saved = json.loads(path.read_text())
-    assert saved["layout"] == ["bottom", 870, True] and "saved_s" in saved
-    assert {(r["app"], r["x"]) for r in saved["places"]} == {("teams", 300), ("terminal", 200)}
-    assert set(saved) == {"layout", "places", "saved_s"}  # nothing read from the screen
-    # the next run: where to click at once, but no place decides expect yet
-    q = front.Places(path)
-    assert q.where(bar(250)) == {"teams": 300, "terminal": 200}
-    assert q.app(bar(300)) is None and q.where(bar(250, width=12)) == {}
-    q.learn(bar(302), "teams", 0.9, 0.0)  # one sure reading there confirms it
-    assert q.app(bar(300)) == "teams" and q.app(bar(200)) is None
-    assert q.where(bar(250)) == {"teams": 302, "terminal": 200}
-    # a later run that has not seen the taskbar yet keeps what it was given
-    r = front.Places(path)
-    r.learn(bar(None, width=8), "teams", 0.9, 0.0)
-    assert r.where(bar(250)) == {"teams": 302, "terminal": 200}
-
-
-def test_a_kept_place_this_run_contradicts_drops_them_all(tmp_path):
-    path = tmp_path / "places.json"
-    for at, app in ((300, "outlook"), (400, "teams")):  # another app there, or one moved
-        taught(path)
-        q = front.Places(path)
-        q.learn(bar(at), app, 0.9, 0.0)
-        assert q.where(bar(250)) == {} and q.app(bar(at)) is None
-        assert json.loads(path.read_text())["places"] == []  # the file says so too
-    # unsure readings neither confirm nor contradict; a broken file is no places
-    taught(path)
-    q = front.Places(path)
-    q.learn(bar(300), "outlook", 0.5, 0.0)
-    assert q.where(bar(250)) == {"teams": 300, "terminal": 200} and q.app(bar(300)) is None
-    path.write_text("{not json")
-    assert front.Places(path).where(bar(250)) == {}
 
 
 def test_the_tab_last_read_at_a_place_is_kept_per_place():

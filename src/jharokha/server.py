@@ -255,8 +255,8 @@ def build_server(
     built-ins). window_title (part of the title) picks the session window when more than
     one is open: one session a server, so no tool takes it. capture, a directory, gets each
     distinct frame a tool or action step read (core.capture). keep, a directory, holds the
-    taskbar places learnt (core.front.Places) across runs, in a file named by a hash of the
-    window's title; only with allow_input, the only use of them."""
+    taskbar icons' pictures learnt (core.front.Places, core.environment) across runs, in a
+    file named by a hash of the window's title; only with allow_input, the only use of them."""
     screen = Screen(source)
     frames = Capture(capture)
     session = Session(screen, catalog or apps.catalog(), frames)
@@ -333,24 +333,24 @@ def build_server(
             path = None
             if keep is not None and screen.title is not None:
                 name = hashlib.sha256(screen.title.encode("utf-8")).hexdigest()[:16]
-                path = keep / f"places-{name}.json"
+                path = keep / f"environment-{name}.json"
             seen["mem"] = (Places(path), Tabs())
         return seen["mem"]
 
     def place_app(frame: Frame) -> str | None:
         """The app learnt at the taskbar place in front on frame, None while not known."""
-        return memory()[0].app(front_of(frame))
+        return memory()[0].app(front_of(frame), frame)
 
     def identified(frame: Frame, ident: Any) -> None:
         f = front_of(frame)
-        memory()[0].learn(f, ident.app, ident.confidence, time.monotonic())
+        memory()[0].learn(f, ident.app, ident.confidence, time.monotonic(), frame)
         # a frame read for the reply: its tab is noted once the call is not refused (the
         # check before input reads the frame too, and must compare it with the last one)
         seen["read"].append(f)
 
     if allow_input:  # only input asks the memories, so only then are they kept
         session.identified = identified
-        session.placed = lambda frame: memory()[0].where(front_of(frame))
+        session.placed = lambda frame: memory()[0].where(front_of(frame), frame)
 
     def looked(fn: Callable[..., Any]) -> Callable[..., Any]:
         """fn noting the front of the last frame it read: what its reply was about. A

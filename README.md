@@ -13,7 +13,7 @@ jharokha lets AI agents (Claude Code, Claude Desktop / Cowork, any MCP client) w
 - **Reads what an agent needs:** a Teams chat as messages (time, sender, text, quote), an inbox as mails, a screen as text in reading order; not screenshots.
 - **Small and fixed:** eight tools whatever apps and actions are loaded; a new app or action is data, never a tool. About 3k tokens of tool descriptions a session.
 - **Safe by default:** read-only unless you opt in; input only to the app it was meant for, never an app's sending keys unless asked, never while you or another agent use the session. Screen text is untrusted data.
-- **Private:** nothing on disk unless asked (`--trace`, `--capture`; with `--allow-input`, the input lease and the taskbar places learnt, app ids and pixel positions, under `%TEMP%\jharokha`), no network, no telemetry.
+- **Private:** nothing on disk unless asked (`--trace`, `--capture`; with `--allow-input`, the input lease and the pictures of the taskbar's icons learnt, by app id, under `%TEMP%\jharokha`), no network, no telemetry.
 
 Windows 10 2004+ / 11. Needs an OCR language pack (any Windows display language has one).
 
