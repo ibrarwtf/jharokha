@@ -116,6 +116,9 @@ class Chat:
     def settle(self, box: Box | None = None) -> None:
         pass
 
+    def answer(self, point: tuple[int, int] | None = None) -> None:
+        pass
+
     def wait(self, seconds: float) -> None:
         self.t += seconds
         self._waits += 1

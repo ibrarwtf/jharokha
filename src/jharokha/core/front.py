@@ -24,7 +24,7 @@ from typing import Any
 import numpy as np
 
 from jharokha.core.guard import EXPECT_CONFIDENCE, GENERIC
-from jharokha.core.models import Frame
+from jharokha.core.models import Box, Frame
 
 STRIP = 0.07  # of the height, at least 72 px: the edge strips a taskbar can be in
 PILL_H = (3, 6)  # px: a mark's height at the scales seen, its smoothed ends left out
@@ -392,6 +392,22 @@ def find(frame: Frame) -> Front | None:
     top = _in_strip(a[:n, :, :3], "top", 0)
     f = max(bottom, top, key=lambda sf: sf[0])[1]  # a tie goes to the bottom, Windows' place
     return None if f is None else replace(f, tab=_tab(a[:, :, :3]))
+
+
+# px from the marks to the taskbar's far edge: up from a taskbar at the bottom (the marks
+# sit at its foot; it is 60 px tall at 125%), down from one at the top
+TASKBAR_PX, TASKBAR_EDGE_PX = 64, 12
+
+
+def apps_area(frame: Frame, f: Front | None) -> Box | None:
+    """The client area less the session's taskbar, whose marks f are (find); None when no
+    taskbar is seen. What changes there after an input (the clock) is not the input's."""
+    if f is None:
+        return None
+    if f.side == "bottom":
+        return (0, 0, frame.width, max(1, f.row - TASKBAR_PX))
+    top = min(frame.height - 1, f.row + TASKBAR_EDGE_PX)
+    return (0, top, frame.width, frame.height - top)
 
 
 def tab(frame: Frame) -> int | None:

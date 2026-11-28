@@ -10,8 +10,8 @@ from collections.abc import Callable
 from typing import Any
 
 from jharokha.core.actions import Snapshot
-from jharokha.core.models import Box, Frame, Line, WindowInfo
-from jharokha.core.screen import ScreenError, Settled
+from jharokha.core.models import Box, Frame, Line, Point, WindowInfo
+from jharokha.core.screen import ScreenError, Settled, watched
 from jharokha.core.session import Session
 from jharokha.core.text import looks_locked
 from jharokha.core.watch import changed_bbox
@@ -39,6 +39,9 @@ class SessionExecutor:
         self.reads = 0  # screens OCR'd and identified
         self.inputs: list[str] = []  # what was sent, in order
         self._released = True  # the session window given back since the last input
+        # the frame looked at last before the first input since the last wait: what the
+        # screen's answer to those inputs is told from (answer)
+        self._sent_on: Frame | None = None
 
     @property
     def front(self) -> str | None:
@@ -140,9 +143,14 @@ class SessionExecutor:
         self, kind: str, said: str, fields: dict[str, Any], send: Callable[[WindowInfo], None]
     ) -> None:
         w = self._window()
+        first = self._sent_on is None
+        if first:
+            self._sent_on = self.session.screen.last
         try:
             send(w)
         except ScreenError as e:
+            if first:
+                self._sent_on = None
             if self.on_input:
                 self.on_input(kind, fields, e.code)
             raise
@@ -191,7 +199,20 @@ class SessionExecutor:
         self._send("scroll", f"{x},{y} {ticks}", fields, lambda w: src.scroll(w, x, y, ticks))
 
     def settle(self, box: Box | None = None) -> Settled:
+        self._sent_on = None
         return self.session.screen.settle(self.title, box=box)
+
+    def answer(self, point: Point | None = None) -> Settled:
+        """The wait after a click (at point) or keys: until the screen differs from the
+        frame before them and then holds still (Screen.answer), instead of settle's fixed
+        floor; settle when no frame was looked at before them."""
+        before, self._sent_on = self._sent_on, None
+        if before is None:
+            return self.settle()
+        from jharokha.core.front import apps_area, find
+
+        box, elsewhere = watched(before, point, apps_area(before, find(before)))
+        return self.session.screen.answer(self.title, before, box, elsewhere)
 
     def wait(self, seconds: float) -> None:
         """A pause between looks; the first after an input gives this computer's keyboard

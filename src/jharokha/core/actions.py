@@ -540,6 +540,8 @@ class Executor(Protocol):
     def scroll(self, x: int, y: int, ticks: int) -> None: ...
     # Until the screen holds still after input; within box only, when given.
     def settle(self, box: Box | None = None) -> object: ...  # core.screen.Settled, or None
+    # Until the screen answers a click (at point) or keys and then holds still.
+    def answer(self, point: tuple[int, int] | None = None) -> object: ...
     def wait(self, seconds: float) -> None: ...
     def now(self) -> float: ...
 
@@ -1011,7 +1013,7 @@ class Runner:
         if not hit.how.startswith("spot"):
             self._guard(snap)
         self.ex.click(*hit.center, p.get("button", "left"), bool(p.get("double", False)))
-        self.ex.settle()
+        self.ex.answer(hit.center)
         return hit.how
 
     def _type(self, s: Step, p: dict[str, Any], env: dict[str, Any], _: str) -> str:
@@ -1050,7 +1052,7 @@ class Runner:
                 self.ex.type(part)
             if i < len(parts) - 1:
                 self.ex.press(newline)
-        self.ex.settle()
+        self.ex.answer()
         return f"{len(given)} characters" + (f", newlines as {newline}" if len(parts) > 1 else "")
 
     def _empty_field(self, snap: Snapshot, placeholder: str) -> Hit:
@@ -1145,7 +1147,7 @@ class Runner:
         snap = self._look()
         self._guard(snap)
         self._press_key(snap, str(p["keys"]))
-        self.ex.settle()
+        self.ex.answer()
         return ""
 
     def _scroll(self, s: Step, p: dict[str, Any], env: dict[str, Any], _: str) -> str:

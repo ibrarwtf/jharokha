@@ -124,13 +124,21 @@ def format_changes(added: list[tuple[int, Line]], removed: list[Line]) -> str:
     return wrap_untrusted("\n".join(out) or "(no text changed)")
 
 
-def changed_bbox(old: Frame | None, new: Frame) -> Box | None:
-    """Where the pixels differ, or None when the frames are the same for our purposes."""
+def changed_bbox(old: Frame | None, new: Frame, box: Box | None = None) -> Box | None:
+    """Where the pixels differ (inside box, when given), or None when the frames are the
+    same for our purposes."""
     if old is None or (old.width, old.height) != (new.width, new.height):
         return (0, 0, new.width, new.height)
     if old.bgra == new.bgra:
         return None
-    bb = ImageChops.difference(old.image(), new.image()).getbbox(alpha_only=False)
+    a, b, x, y = old.image(), new.image(), 0, 0
+    if box is not None:
+        x, y = max(0, box[0]), max(0, box[1])
+        crop = (x, y, min(new.width, box[0] + box[2]), min(new.height, box[1] + box[3]))
+        if crop[2] <= x or crop[3] <= y:
+            return None
+        a, b = a.crop(crop), b.crop(crop)
+    bb = ImageChops.difference(a, b).getbbox(alpha_only=False)
     if bb is None or (bb[2] - bb[0]) * (bb[3] - bb[1]) <= _MAX_CHANGED_AREA:
         return None
-    return (bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1])
+    return (bb[0] + x, bb[1] + y, bb[2] - bb[0], bb[3] - bb[1])

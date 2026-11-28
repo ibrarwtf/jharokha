@@ -220,6 +220,7 @@ class Scripted:
     regions: dict[str, dict[str, Box]] = field(default_factory=dict)
     spots: dict[str, tuple[int, int]] = field(default_factory=dict)
     inputs: list[str] = field(default_factory=list)
+    answers: list[tuple[int, int] | None] = field(default_factory=list)  # waits after input
     t: float = 0.0
     fid: int = 0
 
@@ -263,6 +264,9 @@ class Scripted:
     def settle(self, box=None) -> None:  # noqa: ANN001
         pass
 
+    def answer(self, point=None) -> None:  # noqa: ANN001
+        self.answers.append(point)
+
     def wait(self, seconds: float) -> None:
         self.t += seconds
 
@@ -290,6 +294,17 @@ def test_a_step_that_sends_is_refused_before_any_input_unless_allowed():
     # Without a policy naming the key, nothing is gated: a terminal command is just a step.
     ex = Scripted({"chat": [("Type a message", 10, 300)]}, "chat")
     assert Runner(ex).run(a, {}).ok and ex.inputs == ["type hi", "press Return"]
+
+
+def test_click_type_and_press_steps_wait_for_the_screen_to_answer():
+    a = one(
+        '[[action.chat.a.step]]\ndo = "click"\ntarget = { text = "Type a message" }\n'
+        '[[action.chat.a.step]]\ndo = "type"\ntext = "hi"\n'
+        '[[action.chat.a.step]]\ndo = "press"\nkeys = "esc"'
+    )
+    ex = Scripted({"chat": [("Type a message", 10, 300)]}, "chat")
+    assert Runner(ex).run(a, {}).ok
+    assert ex.answers == [(59, 306), None, None]  # the click's point; keys anywhere
 
 
 def test_a_newline_that_is_enter_makes_typing_send():

@@ -74,12 +74,17 @@ class Settled:
     looks: int  # frames compared
     changes: int  # of them, how many differed from the one before
     quiet_ms: int  # since the last change, when it ended
+    # After an input (Screen.answer): whether the screen differed from the frame before
+    # it. None for a plain wait to hold still.
+    changed: bool | None = None
 
     def head(self) -> str:
-        """What a tool's head line says of it: the time, and a screen that never held."""
-        if self.ended == "still":
-            return f"settled_ms={self.ms}"
-        return f"settled_ms={self.ms} settle=max (still changing: {self.changes} changes)"
+        """What a tool's head line says of it: whether an input changed anything, the
+        time, and a screen that never held."""
+        said = "" if self.changed is None else f"changed={str(self.changed).lower()} "
+        if self.ended == "max":
+            return f"{said}settled_ms={self.ms} settle=max (still changing: {self.changes} changes)"
+        return f"{said}settled_ms={self.ms}"
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -88,7 +93,7 @@ class Settled:
             "looks": self.looks,
             "changes": self.changes,
             "quiet_ms": self.quiet_ms,
-        }
+        } | ({} if self.changed is None else {"changed": self.changed})
 
 
 class Screen:
@@ -159,6 +164,52 @@ class Screen:
                     int((now - quiet_since) * 1000),
                 )
 
+    def answer(
+        self,
+        window_title: str | None,
+        before: Frame,
+        box: Box | None = None,
+        elsewhere: Box | None = None,
+        max_s: float = 3.0,
+    ) -> Settled:
+        """Wait for the screen's answer to an input: until box (the whole window when None)
+        differs from before, the frame taken just before the input, then until it holds
+        still for ANSWER_QUIET_S, or max_s for one that never stops (a spinner). Nothing
+        different within ANSWER_S is no answer (changed=False); elsewhere, when given, is
+        then looked at once, for an effect away from the box (a dialog a click opened).
+        A change of at most a caret's area never counts (watch.changed_bbox), and a blink
+        cannot hold the wait open: its half period is longer than the quiet time."""
+        start = time.monotonic()
+        prev, changed = before, False
+        quiet_since = start
+        looks = changes = 0
+        while True:
+            time.sleep(ANSWER_POLL_S)
+            _, cur = self.frame(window_title)
+            looks += 1
+            now = time.monotonic()
+            # until the first change, against the frame before the input; then frame to frame
+            moved = changed_bbox(prev if changed else before, cur, box) is not None
+            if not changed and not moved and now - start >= ANSWER_S and elsewhere is not None:
+                box, elsewhere = elsewhere, None
+                moved = changed_bbox(before, cur, box) is not None
+            if moved:
+                changed, quiet_since = True, now
+                changes += 1
+            prev = cur
+            if not changed and now - start >= ANSWER_S:
+                return Settled(int((now - start) * 1000), "still", looks, 0, 0, False)
+            settled = changed and now - quiet_since >= ANSWER_QUIET_S
+            if settled or now - start >= max_s:
+                return Settled(
+                    int((now - start) * 1000),
+                    "still" if settled else "max",
+                    looks,
+                    changes,
+                    int((now - quiet_since) * 1000),
+                    True,
+                )
+
     def read(self, window_title: str | None, region: Box | None) -> tuple[Frame, list[Line]]:
         w, frame = self.frame(window_title)
         return frame, self.lines(frame, region)
@@ -181,7 +232,27 @@ class Screen:
 
 
 MIN_SETTLE_S, QUIET_S, POLL_S = 0.4, 0.3, 0.1
+# After an input: how long the screen gets to start answering (a little past the 0.4 s
+# floor the plain settle above never looked beyond), how long it must then hold still (a
+# few of the remote client's frame intervals; under half a caret blink's period, so a
+# blink never keeps it open), and how often it is looked at.
+ANSWER_S, ANSWER_QUIET_S, ANSWER_POLL_S = 0.8, 0.15, 0.05
+ANSWER_PX = 150  # half the side of the box watched around a click's point
 MAX_VERIFY = 40  # about 30 ms each: a second or two at most
+
+
+def watched(frame: Frame, point: Point | None, apps: Box | None = None) -> tuple[Box, Box | None]:
+    """What Screen.answer watches after an input: for one at a point (a click, a scroll at
+    the point), the box ANSWER_PX around it, and the apps' area elsewhere; for keys, the
+    apps' area. apps is the client area less the session's taskbar (its clock ticks), the
+    whole client when None."""
+    area = apps or (0, 0, frame.width, frame.height)
+    if point is None:
+        return area, None
+    x0, y0 = max(0, point[0] - ANSWER_PX), max(0, point[1] - ANSWER_PX)
+    x1 = min(frame.width, point[0] + ANSWER_PX)
+    y1 = min(frame.height, point[1] + ANSWER_PX)
+    return (x0, y0, x1 - x0, y1 - y0), area
 
 
 def check_region(region: Box, frame: Frame) -> None:
