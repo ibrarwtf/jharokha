@@ -23,9 +23,15 @@ pane = [0, 0.162, 1, 0.787]
 weight = 0.5
 
 # Enter in the address bar navigates, or sends what was typed to a search engine (a shell
-# command typed there is searched for on the web); on a page it submits a form.
+# command typed there is searched for on the web); on a page it submits a form. A button
+# labelled with one of these words submits, deletes or changes something for good: an
+# action's click on it needs allow="irreversible" too.
 [app.browser.policy]
 irreversible_keys = ["enter"]
+irreversible_labels = [
+  "submit", "send", "save", "delete", "remove", "confirm", "create", "apply", "publish",
+  "deploy", "restart", "stop", "buy", "pay", "purchase", "place order", "sign out", "yes",
+]
 
 [app.browser.view.page]
 

@@ -365,20 +365,26 @@ def combo_key(combo: str) -> str:
     return "+".join([*mods, names[-1]])
 
 
+LABEL_WORDS = 4  # words a button's label has at most; more is a sentence that mentions one
+
+
 @dataclass(frozen=True)
 class Policy:
     """How input to an app is shaped and limited, from its definition's [app.x.policy]:
     newline, the chord a typed newline is sent as (Teams: shift+enter, so a newline adds a
     line instead of sending); irreversible_keys, chords that cannot be taken back there
     (Enter sends a Teams message, or submits Edge's address bar), refused unless the call
-    passes allow='irreversible'."""
+    passes allow='irreversible'; irreversible_labels, words on a button that submits (Save,
+    Delete, Send on a web page): an action's click aimed at such a label is refused the
+    same way, since a click is no key for the keys to catch."""
 
     newline: str | None = None
     irreversible_keys: frozenset[str] = frozenset()
+    irreversible_labels: frozenset[str] = frozenset()
 
     @classmethod
     def parse(cls, table: Mapping[str, Any], where: str) -> Policy:
-        extra = sorted(set(table) - {"newline", "irreversible_keys"})
+        extra = sorted(set(table) - {"newline", "irreversible_keys", "irreversible_labels"})
         if extra:
             raise ValueError(f"{where}: unknown key {', '.join(extra)}")
         newline = table.get("newline")
@@ -387,13 +393,28 @@ class Policy:
         keys = table.get("irreversible_keys", [])
         if not isinstance(keys, list) or not all(isinstance(k, str) and k for k in keys):
             raise ValueError(f'{where}.irreversible_keys must be a list of chords, like ["enter"]')
+        labels = table.get("irreversible_labels", [])
+        if not isinstance(labels, list) or not all(
+            isinstance(k, str) and k.strip() for k in labels
+        ):
+            raise ValueError(f'{where}.irreversible_labels must be a list of words, like ["Send"]')
         return cls(
             combo_key(newline) if newline else None,
             frozenset(combo_key(k) for k in keys),
+            frozenset(" ".join(k.lower().split()) for k in labels),
         )
 
     def irreversible(self, combo: str) -> bool:
         return combo_key(combo) in self.irreversible_keys
+
+    def irreversible_label(self, text: str) -> str | None:
+        """The listed label text holds, when text reads like a button's (a few words) and
+        holds one as whole words: `Save changes` holds save, a sentence about saving not."""
+        words = re.findall(r"[^\W_]+", text.lower())
+        if not words or len(words) > LABEL_WORDS:
+            return None
+        joined = f" {' '.join(words)} "
+        return next((k for k in sorted(self.irreversible_labels) if f" {k} " in joined), None)
 
 
 def check_front(

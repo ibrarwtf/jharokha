@@ -61,3 +61,76 @@ args.window = { type = "text", max_len = 200, default = "", doc = "part of the w
 do = "focus"
 switch = true
 window = "{window}"
+
+# The page jobs. Each finds its target by the text a person would name it by, checks its
+# own result and says what it found; a failure says what is on screen instead. A click on
+# a label the browser's policy calls irreversible (Save, Delete, Send) needs the call's
+# allow="irreversible", as Enter does; fill never presses Enter.
+[action.browser.click]
+summary = """Click a text on the page (button, link, tab, menu item). Says what it clicked and
+whether the page changed; near or nth picks one of several alike."""
+args.text = { type = "text", max_len = 200 }
+args.near = { type = "text", max_len = 200, default = "", doc = "of several matches, the one nearest this text" }
+args.nth = { type = "number", default = 0, doc = "of several matches, the nth in reading order; -1 the last" }
+args.expect = { type = "text", max_len = 200, default = "", doc = "text that shows once the click worked; waited for" }
+
+[[action.browser.click.step]]
+do = "focus"
+
+[[action.browser.click.step]]
+do = "click"
+target = { text = "{text}", near = "{near}", nth = "{nth}" }
+check = true
+expect = { text = "{expect}" }
+timeout_s = 20
+
+[action.browser.fill]
+summary = """Type text into the input field named by its label (beside or above it) or by the
+placeholder or text it shows, replacing what it holds; reads the text back from it."""
+args.field = { type = "text", max_len = 200 }
+args.text = { type = "text", max_len = 2000 }
+args.nth = { type = "number", default = 0, doc = "of several fields named alike, the nth" }
+
+[[action.browser.fill.step]]
+do = "focus"
+
+[[action.browser.fill.step]]
+do = "fill"
+field = "{field}"
+text = "{text}"
+nth = "{nth}"
+
+[action.browser.read]
+summary = """Read the page's text from where it is downwards, scrolling up to pages times, each
+line once."""
+args.pages = { type = "number", default = 5, max = 20, doc = "scrolls down at most" }
+
+[[action.browser.read.step]]
+do = "focus"
+switch = true
+
+[[action.browser.read.step]]
+do = "scroll"
+region = "page"
+ticks = -5
+max = "{pages}"
+collect = "page"
+as = "lines"
+
+[action.browser.table]
+summary = """Read the table or grid on the page as header and rows, cells exactly as read; cells
+a second OCR engine reads otherwise are listed under unsure."""
+args.start = { type = "text", max_len = 200, default = "", doc = "a text of the table's header row; else the largest table" }
+
+[[action.browser.table.step]]
+do = "focus"
+switch = true
+
+[[action.browser.table.step]]
+do = "read"
+region = "page"
+as = "table"
+into = "table"
+start = "{start}"
+zoom = true
+verify = true

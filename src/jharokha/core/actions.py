@@ -19,19 +19,29 @@ and `timeout_s`:
 
     focus     app, view, switch (by the session spot `taskbar.<app>`), else check it is in front;
               window picks one of the app's windows, tab one of a terminal's tabs by label
-    click     target (a locator, core.locate), button, double
+    click     target (a locator, core.locate), button, double; check: the result says what
+              was clicked and whether the screen changed. A label the app's policy calls
+              irreversible (Save, Delete on a page) needs allow="irreversible"
     type      text, newline (enter | shift+enter | forbid), target to click first; or the
               placeholder of an empty field, clicked, and the first characters seen to
               replace it before the rest; plain: no line starts as auto-formatted Markdown
+    fill      field (its label beside or above it, or the placeholder or text it shows;
+              nth of several), text: the field from the pixels (core.elements) clicked,
+              what it holds selected and replaced, the first characters seen in it before
+              the rest, and the text read back from it; never a newline
     send      target (the send button) clicked once the field showing placeholder when
               empty holds text; done when it shows it again and the text's last row
               shows in region
     press     keys
     scroll    region, ticks, until (a condition), end (one marking the list's end), max;
-              collect the region's items into a list
+              collect the region's items into a list, or as = lines its text lines, each
+              once (what stays put, a page's menu beside it, is not taken again)
     wait      for = ready | settled, or until (a condition)
     read      region as items (by the region's reader, core.readers) or lines into a result,
-              since a time (a list region); zoom reads it close
+              since a time (a list region); zoom reads it close; as = table: the largest
+              table in it (or the one whose header holds start) as header and rows, cells
+              as read, and with verify those with digits read again by the second engine,
+              any it reads otherwise listed as unsure, never corrected
     extract   regex on a region into result fields, or a field of collected items
     repeat    times | each (a list argument) | until, max; steps inside
     run       command in the prepared shell in front (core.shell: ended by its next state
@@ -76,6 +86,7 @@ import difflib
 import ntpath
 import re
 import tomllib
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -93,6 +104,7 @@ from jharokha.core.locate import (
     Miss,
     RegionInfo,
     Spot,
+    field_for,
     locate,
     locator,
     row_texts,
@@ -101,7 +113,7 @@ from jharokha.core.locate import (
 from jharokha.core.models import Box, Frame, Line, Word, inside, union
 from jharokha.core.people import People, lists
 from jharokha.core.screen import ScreenError, Settled
-from jharokha.core.text import find, fold, unaccented
+from jharokha.core.text import agree, find, fold, suspect, unaccented
 
 if TYPE_CHECKING:
     from jharokha.core.front import Strip
@@ -111,7 +123,7 @@ NEWLINES = ("enter", "shift+enter", "forbid")
 ARG_TYPES = ("text", "number", "list", "choice")
 COND_KEYS = ("text", "regex", "gone", "name", "region", "app", "view", "ready", "before", "after")
 COMMON = ("do", "expect", "unless", "timeout_s", "label")
-INPUT = ("click", "type", "press", "scroll", "run", "write_file", "edit_file", "send")
+INPUT = ("click", "type", "fill", "press", "scroll", "run", "write_file", "edit_file", "send")
 # Refusals, where nothing more was sent: the input tools' codes (core.guard), and locked.
 REFUSALS = ("wrong_app", "irreversible", "input_leased", "user_active", "locked")
 # Codes of a failed step, beside the refusals, for targets and the terminal: whether
@@ -137,8 +149,9 @@ FAIL_CODES = {
 }
 PARAMS: dict[str, tuple[str, ...]] = {
     "focus": ("app", "view", "switch", "spot", "window", "tab"),
-    "click": ("target", "button", "double"),
+    "click": ("target", "button", "double", "check"),
     "type": ("text", "newline", "target", "placeholder", "plain"),
+    "fill": ("field", "text", "nth"),
     "send": ("target", "placeholder", "region"),
     "press": ("keys",),
     "scroll": (
@@ -153,9 +166,22 @@ PARAMS: dict[str, tuple[str, ...]] = {
         "exclude",
         "since",
         "upto",
+        "as",
     ),
     "wait": ("for", "until"),
-    "read": ("region", "as", "into", "fields", "exclude", "since", "last", "zoom", "mark"),
+    "read": (
+        "region",
+        "as",
+        "into",
+        "fields",
+        "exclude",
+        "since",
+        "last",
+        "zoom",
+        "mark",
+        "start",
+        "verify",
+    ),
     "extract": ("region", "regex", "items", "field", "pick", "into", "required", "zoom"),
     "repeat": ("times", "each", "as", "until", "max", "step"),
     "run": ("command", "region", "clear", "first", "setup", "result", "output", "count"),
@@ -180,6 +206,8 @@ ROW_PX = 23  # a terminal row's pitch when the screen shows too little to measur
 GLYPHS_MIN = 60  # templates a terminal needs before its cells read without OCR
 UNKNOWN_WARN = 20  # cells read by OCR in a reply, past which the result warns
 AGREE_S = 0.3  # between the two looks a read of items takes
+VERIFY_MAX = 160  # lines of a table read again, about 30 ms each
+STRIP_OVERLAP = 40  # px two bands of a close read share: a row of text and more
 
 
 class ActionError(ValueError):
@@ -299,7 +327,7 @@ def _step(t: Any, where: str, names: set[str]) -> Step:
             if not isinstance(params[key], dict):
                 raise ActionError(f"{where}.{key} must be a locator table")
             try:
-                locator(params[key])
+                locator(_sample(params[key]))
             except ValueError as e:
                 raise ActionError(f"{where}.{key}: {e}") from e
     for key in ("until", "end"):
@@ -320,6 +348,7 @@ def _step(t: Any, where: str, names: set[str]) -> Step:
         "type": ("text",),
         "press": ("keys",),
         "click": ("target",),
+        "fill": ("field", "text"),
         "send": ("target", "placeholder", "region"),
         "run": ()
         if params.get("setup") or params.get("result") or params.get("output")
@@ -345,6 +374,26 @@ def _step(t: Any, where: str, names: set[str]) -> Step:
         raise ActionError(f"{where}.timeout_s must be a number of seconds")
     label = str(t.get("label", ""))
     return Step(kind, params, expect, float(timeout), label, steps, unless, timeout_arg)
+
+
+def _sample(t: Mapping[str, Any]) -> dict[str, Any]:
+    """A locator table as it checks when parsed: a text that is only an argument stands for
+    one given; a number that is one (nth, which a call may leave out) is checked when the
+    step runs."""
+    return {
+        k: "x" if _PLACEHOLDER.fullmatch(str(v)) else v
+        for k, v in t.items()
+        if not (k in ("nth", "icon") and _PLACEHOLDER.fullmatch(str(v)))
+    }
+
+
+def _given(t: Mapping[str, Any]) -> dict[str, Any]:
+    """A filled locator without the optional arguments the call left out (an empty text, a
+    0 for nth): `{ text = "{text}", near = "{near}" }` is a plain text target without near."""
+    out = {k: v for k, v in t.items() if v not in ("", None) and not (k == "nth" and v == 0)}
+    if isinstance(out.get("nth"), float):
+        out["nth"] = int(out["nth"])
+    return out
 
 
 def _placeholders(v: Any) -> set[str]:
@@ -969,7 +1018,10 @@ class Runner:
         self.ex.press(keys)
 
     def _target(self, snap: Snapshot, t: dict[str, Any]) -> Hit:
-        loc = locator(t)
+        try:
+            loc = locator(_given(t))
+        except ValueError as e:
+            raise _Fail(f"target: {e}", code="bad_argument") from None
         screen = (0, 0, *snap.size)
         regions, info = self._regions(snap), self._info(snap)
         spots = self._short(snap.spots)
@@ -1012,9 +1064,39 @@ class Runner:
         hit = self._target(snap, p["target"])
         if not hit.how.startswith("spot"):
             self._guard(snap)
+            self._label(snap, hit)
         self.ex.click(*hit.center, p.get("button", "left"), bool(p.get("double", False)))
-        self.ex.answer(hit.center)
-        return hit.how
+        got = self.ex.answer(hit.center)
+        if not p.get("check"):
+            return hit.how
+        # What was clicked, as read: the caller checks it is what it meant, without a look.
+        after = self._look(fast=True)
+        changed = after.frame_id != snap.frame_id
+        self.res.fields["clicked"] = _line_at(snap.lines, hit) or hit.text
+        self.res.fields["at"] = list(hit.center)
+        self.res.fields["changed"] = changed
+        if not changed:
+            self._warn(
+                "nothing on screen changed after the click: it may have done nothing (a "
+                "label that is not the control, or a page still loading). Read the screen"
+            )
+        settled = f", {got.head()}" if isinstance(got, Settled) else ""
+        return f"{hit.how}, {'the screen changed' if changed else 'nothing changed'}{settled}"
+
+    def _label(self, snap: Snapshot, hit: Hit) -> None:
+        """A click on a button whose label submits (the policy's irreversible_labels: Save,
+        Delete, Send) is refused unless the call allows it, as Enter is: the line the hit
+        sits on is read, since a near or nth target names no label itself."""
+        policy = self.policies.get(snap.known or snap.app or "", Policy())
+        shown = _line_at(snap.lines, hit) or hit.text
+        word = policy.irreversible_label(shown) or policy.irreversible_label(hit.text)
+        if word and self.allow != guard.ALLOW_IRREVERSIBLE:
+            raise _Refuse(
+                "irreversible",
+                f"the click would press '{shown}' ({word!r} submits or deletes in "
+                f"{snap.app}); nothing was clicked. Only if the user asked for exactly this, "
+                "call again with allow='irreversible'",
+            )
 
     def _type(self, s: Step, p: dict[str, Any], env: dict[str, Any], _: str) -> str:
         given = str(p["text"]).replace("\r\n", "\n").replace("\r", "\n")
@@ -1054,6 +1136,82 @@ class Runner:
                 self.ex.press(newline)
         self.ex.answer()
         return f"{len(given)} characters" + (f", newlines as {newline}" if len(parts) > 1 else "")
+
+    def _fields(self, snap: Snapshot) -> list[Box]:
+        """The screen's input fields from the pixels (core.elements)."""
+        if snap.frame is None:
+            return []
+        from jharokha.core.elements import detect  # numpy: the server starts without it
+
+        return [e.box for e in detect(snap.frame, snap.lines) if e.kind == "field"]
+
+    def _fill(self, s: Step, p: dict[str, Any], env: dict[str, Any], _: str) -> str:
+        """The field named by its label or what it shows, clicked, its text selected and
+        typed over; the first characters must show in it before the rest is typed (a click
+        that left the caret elsewhere sends the rest nowhere, or to the page's shortcuts),
+        and the whole text is read back from it."""
+        text, name = str(p["text"]), str(p["field"])
+        if "\n" in text or "\r" in text:
+            raise _Refuse(
+                "irreversible",
+                "the text has a newline, which a field may take as Enter (it submits a "
+                "form); nothing was typed. Fill one line at a time",
+            )
+        snap = self._look()
+        nth = int(p["nth"]) if p.get("nth") else None
+        hit = field_for(name, snap.lines, self._fields(snap), nth)
+        if isinstance(hit, Miss):
+            code = "ambiguous" if "alike" in hit.reason else "not_found"
+            raise _Fail(f"field {name!r}: {hit.reason}; nothing was typed", hit.candidates, code)
+        self._guard(snap)
+        self.ex.click(*hit.center)
+        self.ex.settle()
+        snap = self._look()
+        self._guard(snap)
+        self._press_key(snap, "ctrl+a")  # replaces what it holds: a field keeps old text
+        head, rest = _head(text)
+        self.ex.type(head)
+        self._in_field(hit.box, head, s.timeout_s, landed=True)
+        if rest:
+            self.ex.type(rest)
+        self.ex.settle()
+        shows = self._in_field(hit.box, text, max(s.timeout_s, len(text) / ARRIVE_CPS))
+        self.res.fields["field"] = hit.text
+        self.res.fields["shows"] = shows
+        return f"{hit.how} '{hit.text}', {len(text)} characters, read back from it"
+
+    def _in_field(self, box: Box, text: str, timeout: float, landed: bool = False) -> str:
+        """What the field at box shows once it shows text (its end, when the field is too
+        narrow for all of it; dots, when it masks what it holds); a failure saying what it
+        shows instead. landed: only the first characters were typed, and nothing more is."""
+        x, y, w, h = box
+        pad = max(4, h // 4)
+        area = (x - pad, y - pad, w + 2 * pad, h + 2 * pad)
+        end = self.ex.now() + timeout
+        seen = ""
+        while True:
+            pool = inside(self._look().lines, area)
+            seen = " ".join(ln.text for ln in pool)
+            if _holds_text(seen, text):
+                return seen
+            if self.ex.now() >= end:
+                break
+            self.ex.wait(POLL_S)
+        close = " ".join(ln.text for ln in self.ex.zoom(area))
+        if _holds_text(close, text):
+            return close
+        if landed:
+            raise _Fail(
+                f"the first {len(text)} characters typed did not show in the field within "
+                f"{timeout:g} s (it shows {seen or 'nothing'!r}), so nothing more was typed: "
+                "the caret was not in it. Where those went is not known: read the screen",
+                code="not_landed",
+            )
+        raise _Fail(
+            f"the text was typed, but the field shows {close or seen or 'nothing'!r}, not it: "
+            "read the screen before typing again",
+            code="not_landed",
+        )
 
     def _empty_field(self, snap: Snapshot, placeholder: str) -> Hit:
         """The empty field that shows placeholder, clicked: found by it on each call, since
@@ -1160,9 +1318,18 @@ class Runner:
         n = still = last = 0  # last: the stride scrolled last
         waited = False
         why = f"{most} scrolls"
+        as_lines = p.get("as") == "lines"
+        texts: list[str] = []
+        prev: list[str] = []
         for n in range(most + 1):
             snap = self._look()
-            if p.get("collect"):
+            if p.get("collect") and as_lines:
+                now = [" ".join(ln.text.split()) for ln in self._pool(snap, p)]
+                new, shared = _new_lines(prev, now)
+                texts += new
+                gaps += bool(prev) and bool(now) and not shared
+                prev = now
+            elif p.get("collect"):
                 its = self._items(snap, p)
                 # Scrolling up (ticks > 0) reads further up: what is read now comes first.
                 got, overlapped = _merge(its, got) if ticks > 0 else _merge(got, its)
@@ -1222,7 +1389,10 @@ class Runner:
             # by more than the way already come.
             step = max(-grow, min(grow, step * 2)) if grow else step
         if p.get("collect"):
-            self._store(p["collect"], self._mapped(got), p)
+            if as_lines:
+                self.res.lines[p["collect"]] = texts
+            else:
+                self._store(p["collect"], self._mapped(got), p)
             self.res.fields["stopped"] = why
             if gaps:
                 self.res.fields["gaps"] = gaps
@@ -1329,6 +1499,8 @@ class Runner:
 
     def _read(self, s: Step, p: dict[str, Any], env: dict[str, Any], _: str) -> str:
         snap = self._look()
+        if p.get("as") == "table":
+            return self._table(snap, p)
         if p.get("as", "lines") == "items":
             # Mapped before `last` cuts the read: the first kept may borrow a time from above.
             its = self._mapped(self._items(snap, p))
@@ -1352,6 +1524,84 @@ class Runner:
             return f"{len(self.res.items[p['into']])} items" + (f", {n} unsteady" if n else "")
         self.res.lines[p["into"]] = row_texts(self._pool(snap, p))
         return f"{len(self.res.lines[p['into']])} lines"
+
+    def _table(self, snap: Snapshot, p: dict[str, Any]) -> str:
+        """The region's table as header and rows, each cell as OCR read it. A number misread
+        looks like any other number, so with verify every line with a digit or capitals in
+        the table is read again by the second engine, and a cell either reading differs in
+        is listed under unsure with both readings: flagged, never corrected."""
+        box = self._box(snap, p["region"])
+        pool = self._strips(snap, box) if p.get("zoom") else self._pool(snap, p)
+        cells = list(enumerate(pool))
+        start = str(p.get("start") or "")
+        if start:
+            top = find(pool, start)
+            if not top:
+                raise _Fail(
+                    f"'{start}' is not in {p['region']}, so no table starts there",
+                    tuple(row_texts(pool))[:5],
+                    "not_found",
+                )
+            y = top[0].box[1] - top[0].box[3] // 2
+            t = readers.table([(i, ln) for i, ln in cells if ln.box[1] >= y])
+        else:
+            t = readers.largest_table(cells)
+        if t is None or not t.rows:
+            raise _Fail(
+                f"no table in {p['region']}: no rows of cells line up in columns"
+                + ("" if start else "; give start, a text of its header row"),
+                tuple(row_texts(pool))[:5],
+                "not_found",
+            )
+        into = str(p["into"])
+        self.res.fields[into] = {"header": list(t.header), "rows": [list(r) for r in t.rows]}
+        note = f"{len(t.rows)} rows of {max(len(r) for r in t.rows)} columns"
+        unsure = _missed(t)
+        if unsure:
+            self.res.fields["unsure"] = unsure
+        verify = getattr(self.ex, "verify", None)
+        if not p.get("verify"):
+            return note
+        if verify is None or snap.frame is None:
+            self._warn("cells were not read a second time: no second engine here")
+            return note
+        which = [i for i in t.refs if suspect(pool[i])]
+        alt: dict[int, str] = verify(snap.frame, pool, which[:VERIFY_MAX])
+        for r, row in enumerate(t.cells):
+            for c, refs in enumerate(row):
+                other = [alt[i] for i in refs if i in alt and not agree(alt[i], pool[i].text)]
+                if other:
+                    col = t.header[c] if c < len(t.header) and t.header[c] else c + 1
+                    unsure.append(
+                        {"row": r + 1, "col": col, "read": t.rows[r][c], "second": " ".join(other)}
+                    )
+        if unsure:
+            self.res.fields["unsure"] = unsure
+        if len(which) > VERIFY_MAX:
+            self._warn(f"only the first {VERIFY_MAX} of {len(which)} cells were read again")
+        return note + f", {len(alt)} lines read again, {len(unsure)} cells unsure"
+
+    def _strips(self, snap: Snapshot, box: Box) -> list[Line]:
+        """box read up close in bands of at most a quarter of the screen, which a Source
+        reads upscaled: at 1x Windows OCR drops a short number alone in a cell (`0`, `88`),
+        and a line it never found cannot be read again. Bands overlap, and each line is
+        kept from the band whose middle part holds its centre."""
+        x, y, w, h = box
+        sw, sh = snap.size
+        tall = max(4 * STRIP_OVERLAP, sw * sh // (4 * max(1, w)) - 2)
+        out: list[Line] = []
+        top = y
+        while True:
+            band = min(tall, y + h - top)
+            last = top + band >= y + h
+            lo = top if top == y else top + STRIP_OVERLAP // 2
+            hi = top + band if last else top + band - STRIP_OVERLAP // 2
+            out += [
+                ln for ln in self.ex.zoom((x, top, w, band)) if lo <= ln.box[1] + ln.box[3] / 2 < hi
+            ]
+            if last:
+                return out
+            top += band - STRIP_OVERLAP
 
     def _after_mark(self, snap: Snapshot, p: dict[str, Any], its: list[Any]) -> list[Any] | None:
         """The items after the one the last read with the same mark ended on, and the mark
@@ -2022,6 +2272,79 @@ class Runner:
             self.ex.wait(POLL_S)
 
 
+_NUMBER = re.compile(r"[-+]?[\d.,:/%]*\d[\d.,:/%]*")
+
+
+def _missed(t: readers.Table) -> list[dict[str, Any]]:
+    """Empty cells in a column of numbers, as unsure: OCR misses a lone short number (a
+    `0`) more than any other text, and an empty cell there is more often that than a
+    blank. Said, never filled in."""
+    out = []
+    for c in range(max((len(r) for r in t.rows), default=0)):
+        col = [r[c] if c < len(r) else "" for r in t.rows]
+        filled = [v for v in col if v]
+        numbers = sum(bool(_NUMBER.fullmatch(v)) for v in filled)
+        if numbers < 2 or numbers * 3 < len(filled) * 2:
+            continue
+        name = t.header[c] if c < len(t.header) and t.header[c] else c + 1
+        out += [
+            {"row": r + 1, "col": name, "read": "", "second": "empty in a column of numbers"}
+            for r, v in enumerate(col)
+            if not v
+        ]
+    return out
+
+
+def _new_lines(before: list[str], now: list[str]) -> tuple[list[str], bool]:
+    """The lines of now a screen before did not show, in their order, and whether the two
+    shared any. Counted, not merely looked up: a page's repeated `Show value` stays as often
+    as it is new; what does not move (a menu beside the text, a header) is shown by both
+    and taken once."""
+    left = Counter(_compact(t) for t in before)
+    out, shared = [], False
+    for t in now:
+        k = _compact(t)
+        if not k:
+            continue
+        if left[k] > 0:
+            left[k] -= 1
+            shared = True
+        else:
+            out.append(t)
+    return out, shared
+
+
+_MASKED = re.compile(r"[\s•●∙·*.]+")
+
+
+def _holds_text(seen: str, text: str) -> bool:
+    """Whether a field reading seen shows text: all of it, or its end when the field is too
+    narrow (the caret, at the end, keeps the end in view), a letter or two misread; or only
+    the dots a password field masks it with."""
+    if not seen.strip():
+        return False
+    if _MASKED.fullmatch(seen):
+        return True
+    want, have = _compact(text), _compact(seen)
+    if not want or not have:
+        return False
+    if want in have:
+        return True
+    tail = want[-len(have) :]
+    return (len(have) >= min(len(want), 4) and want.endswith(have)) or _close(tail, have)
+
+
+def _line_at(lines: list[Line], hit: Hit) -> str:
+    """The text of the line a hit's centre is on: a whole button label (`Save changes`)
+    where the hit is one word of it."""
+    x, y = hit.center
+    for ln in lines:
+        b = ln.box
+        if b[0] <= x < b[0] + b[2] and b[1] <= y < b[1] + b[3]:
+            return " ".join(ln.text.split())
+    return ""
+
+
 def _why_not_shown(seen: str, line: str) -> str:
     """What a sent line that did not show as sent most likely means, by what showed."""
     if not seen:
@@ -2308,6 +2631,10 @@ def _sends(
             p = s.params  # a repeat variable, filled per pass
         if s.kind == "send":
             return label, "(it clicks the send button)"
+        target = p.get("target") if s.kind == "click" else None
+        if isinstance(target, dict) and isinstance(target.get("text"), str):
+            if word := policy.irreversible_label(target["text"]):
+                return label, f"(a click on '{target['text']}': {word!r} submits in {action.app})"
         try:
             if s.kind == "press" and policy.irreversible(str(p.get("keys", ""))):
                 return label, f"({p['keys']} is irreversible in {action.app})"

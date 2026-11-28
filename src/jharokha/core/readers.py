@@ -245,6 +245,9 @@ class Table:
     rows: tuple[tuple[str, ...], ...]
     box: Box
     refs: tuple[int, ...]
+    # The lines each cell of rows was made of, as indices into the lines given: where a
+    # second reading of a line lands in the table.
+    cells: tuple[tuple[tuple[int, ...], ...], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -298,17 +301,38 @@ def table(cells: Sequence[Cell]) -> Table | None:
     else:
         rows = [list(b) for b in bands]
     grid = [_lay(r, cols) for r in rows]
+    where = [_lay_refs(r, cols) for r in rows]
     header: list[str] = []
     if head:
         header = _lay(head, cols)
     elif len(grid) >= 2 and _looks_header(grid[0], grid[1:]):
-        header, grid = grid[0], grid[1:]
+        header, grid, where = grid[0], grid[1:], where[1:]
+    kept = [(r, w) for r, w in zip(grid, where, strict=True) if any(r)]
+    # A column every kept row and the header leave empty (the left edge of a cell in a row
+    # dropped as empty, an icon's column) says nothing.
+    used = [
+        k
+        for k in range(len(cols))
+        if (header and k < len(header) and header[k]) or any(r[k] for r, _ in kept)
+    ]
     return Table(
-        tuple(header),
-        tuple(tuple(r) for r in grid if any(r)),
+        tuple(header[k] for k in used) if header else (),
+        tuple(tuple(r[k] for k in used) for r, _ in kept),
         union(ln.box for _, ln in cells),
         tuple(sorted(i for i, _ in cells)),
+        tuple(tuple(w[k] for k in used) for _, w in kept),
     )
+
+
+def largest_table(cells: Sequence[Cell]) -> Table | None:
+    """The table with the most lines among the blocks of cells (a grid among a page's other
+    text: a query above it, a pager under it); None when no rows line up as one."""
+    by = dict(cells)
+    found = [b for b in blocks(cells) if "table" in b]
+    if not found:
+        return None
+    best = max(found, key=lambda b: len(b["refs"]))
+    return table([(k, by[k]) for k in (int(r[1:]) for r in best["refs"])])
 
 
 def _junk(ln: Line, h: float) -> bool:
@@ -336,6 +360,14 @@ def _lay(cells: Sequence[Cell], cols: Sequence[int]) -> list[str]:
         t = " ".join(clean(ln.text).split())
         out[k] = f"{out[k]} {t}" if out[k] else t
     return out
+
+
+def _lay_refs(cells: Sequence[Cell], cols: Sequence[int]) -> list[tuple[int, ...]]:
+    """Which lines _lay put in each column."""
+    out: list[list[int]] = [[] for _ in cols]
+    for i, ln in cells:
+        out[_col(ln.box[0], cols)].append(i)
+    return [tuple(sorted(c)) for c in out]
 
 
 def _looks_header(first: Sequence[str], body: Sequence[Sequence[str]]) -> bool:

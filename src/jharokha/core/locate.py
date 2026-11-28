@@ -13,6 +13,8 @@ its centre, or a clear miss with the closest texts on screen.
     { region = "list", nth = 2 }              the second item of a region (-1: the last), as
                                               its reader makes items (core.readers)
     { text = "Open", nth = 2 }                the second match
+    { text = "Run", near = "Logs" }           of several matches, the one nearest the text
+                                              near names
     { region = "compose", icon = -1 }         the region's last icon without text, in
                                               reading order (core.elements, from the pixels)
     { name = "team", region = "list" }        the entry whose title names a chat: an id of
@@ -25,6 +27,7 @@ Pure: no input, no reading; the caller passes what was read."""
 from __future__ import annotations
 
 import difflib
+import math
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -46,6 +49,7 @@ KEYS = (
     "spot",
     "nth",
     "icon",
+    "near",
 )
 _SIDES = ("right_of", "left_of", "below", "above")
 _SPOT = 16  # px; the box a spot stands for, about an icon's middle
@@ -65,6 +69,7 @@ class Locator:
     spot: str | None = None
     nth: int | None = None  # 1-based; negative counts from the end
     icon: int | None = None  # the nth icon in the region, as nth counts
+    near: str | None = None  # of several text matches, the one nearest this text
 
     def describe(self) -> str:
         parts = []
@@ -105,7 +110,7 @@ def locator(t: Mapping[str, object]) -> Locator:
     if extra:
         raise ValueError(f"unknown locator key {', '.join(extra)}; use {', '.join(KEYS)}")
     kw: dict[str, object] = {}
-    for k in ("text", "name", "region", "spot", *_SIDES):
+    for k in ("text", "name", "region", "spot", "near", *_SIDES):
         if k in t:
             if not isinstance(t[k], str) or not str(t[k]).strip():
                 raise ValueError(f"locator {k} must be text")
@@ -131,6 +136,8 @@ def locator(t: Mapping[str, object]) -> Locator:
         raise ValueError("locator icon takes a region and nothing else")
     if loc.name and (loc.text or any(getattr(loc, k) for k in _SIDES)):
         raise ValueError("locator name takes a region and nth, not text, regex or a side")
+    if loc.near and (not loc.text or loc.nth is not None or any(getattr(loc, k) for k in _SIDES)):
+        raise ValueError("locator near takes text (or regex) and a region, not nth or a side")
     if not (loc.text or loc.name or loc.region or loc.spot or any(getattr(loc, k) for k in _SIDES)):
         raise ValueError("locator needs text, regex, name, region, spot or a side (right_of, ...)")
     return loc
@@ -277,6 +284,8 @@ def locate(
             Hit(m.box, m.center, f"text in {loc.region}" if loc.region else "text", m.text)
             for m in matches
         ]
+        if loc.near and found:
+            return _nearest(found, pool, loc.near, where)
         if loc.nth is None and len(found) > 1:
             ranks = [
                 0 if loc.regex else _rank(pool[int(m.ref[1:])].text, loc.text) for m in matches
@@ -311,6 +320,32 @@ def locate(
             return Miss(f"region '{loc.region}' shows {len(its)} items, not item {loc.nth}")
         return Hit(it.box, it.center, f"item {loc.nth} of {loc.region}", it.text)
     return Hit(bounds, _center(bounds), f"centre of {loc.region}")
+
+
+def _nearest(found: list[Hit], pool: list[Line], near: str, where: str) -> Hit | Miss:
+    """Of the matches found, the one whose centre is nearest a match of near: a button
+    named like others (`Run`, `Add`) told apart by the text beside it, as a person says
+    "the Add under Members". A tie is ambiguous, as a click on either is a guess."""
+    anchors = find(pool, near, all=True)
+    if not anchors:
+        return Miss(f"'{near}' (near) is not on screen{where}", _candidates(pool, near))
+
+    def dist(h: Hit) -> float:
+        # A match is never its own anchor: `Run` near `Run query` is another Run.
+        ds = [math.dist(h.center, a.center) for a in anchors if a.box != h.box]
+        return min(ds, default=math.inf)
+
+    ranked = sorted(found, key=dist)
+    best = dist(ranked[0])
+    if best == math.inf:
+        return Miss(f"only the text itself matches near '{near}'{where}")
+    if len(ranked) > 1 and abs(dist(ranked[1]) - best) < 2:
+        return Miss(
+            f"{len(ranked)} matches are alike near '{near}'{where}; nothing was picked",
+            tuple(h.text for h in ranked[:5]),
+        )
+    hit = ranked[0]
+    return replace(hit, how=f"{hit.how}, nearest '{near}'")
 
 
 def _named(
@@ -469,3 +504,77 @@ def _field(a: Box, side: str, bounds: Box) -> tuple[Box, Point]:
     else:
         b = (ax, ay - 4 - ah, aw, ah)
     return b, _center(b)
+
+
+FIELD_REACH = 600  # px right of a label its field may start: a form's label column
+FIELD_GAP = 2.5  # label heights between a label and a field under it
+
+
+def field_for(
+    query: str, lines: list[Line], fields: Sequence[Box], nth: int | None = None
+) -> Hit | Miss:
+    """The input field query names, among fields (boxes from the pixels, core.elements):
+    the one that shows it (its placeholder, or what it holds), else the nearest right of
+    it on its row or under it (its label). A form says what a field is by text beside it,
+    so a field is found by that text, never by where a screenshot showed it."""
+    matches = find(lines, query, all=True)
+    if not matches:
+        return Miss(f"'{query}' is not on screen", _candidates(lines, query))
+    out: list[tuple[int, Hit]] = []
+    for m in matches:
+        line = lines[int(m.ref[1:])]
+        cx, cy = m.center
+        holding = [f for f in fields if f[0] <= cx < f[0] + f[2] and f[1] <= cy < f[1] + f[3]]
+        if holding:
+            f = min(holding, key=lambda b: b[2] * b[3])
+            hit = Hit(f, _center(f), "field showing it", clean(line.text))
+        elif (beside := _field_beside(m.box, fields)) is not None:
+            f, side = beside
+            hit = Hit(f, _center(f), f"field {side} it", clean(line.text))
+        else:
+            continue
+        if all(h.box != hit.box for _, h in out):
+            out.append((_rank(line.text, query), hit))
+    if not out:
+        return Miss(
+            f"'{query}' is on screen, but no input field shows it or lies right of it or under it",
+            tuple(dict.fromkeys(clean(lines[int(m.ref[1:])].text) for m in matches))[:5],
+        )
+    if nth is None and len(out) > 1:
+        top = min(r for r, _ in out)
+        best = [h for r, h in out if r == top]
+        if len(best) > 1:
+            return Miss(
+                f"'{query}' names {len(best)} fields alike; nothing was picked. Give nth (1 "
+                "is the first in reading order) or more of the label",
+                tuple(h.text for h in best)[:5],
+            )
+        return best[0]
+    hit = _pick([h for _, h in out], nth)
+    if hit is None:
+        return Miss(f"'{query}' names {len(out)} fields, not field {nth}")
+    return hit
+
+
+def _field_beside(a: Box, fields: Sequence[Box]) -> tuple[Box, str] | None:
+    """The field nearest label box a right of it on its row, else the nearest under it and
+    lined up with it. The row first: in a form whose labels make a column the field under
+    a label is the next label's (or a button's), however close."""
+    ax, ay, aw, ah = a
+    right: list[tuple[float, Box]] = []
+    under: list[tuple[float, Box]] = []
+    for f in fields:
+        fx, fy, fw, fh = f
+        if fy < ay + ah and fy + fh > ay and fx >= ax + aw - 4 and fx - (ax + aw) <= FIELD_REACH:
+            right.append((float(fx - (ax + aw)), f))
+        elif (
+            0 <= fy - (ay + ah) + 4
+            and fy - (ay + ah) <= FIELD_GAP * ah + 8
+            and (fx < ax + aw and fx + fw > ax)
+        ):
+            under.append((float(fy - (ay + ah)), f))
+    if right:
+        return min(right)[1], "right of"
+    if under:
+        return min(under)[1], "under"
+    return None
