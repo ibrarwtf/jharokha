@@ -69,7 +69,8 @@ Every input, from `act`, an action or the shell, passes these checks first; a re
 
 | Check | Refusal | Prevents |
 |---|---|---|
-| The expected app is in front (`expect`; actions expect their own) | `wrong_app` | A command typed into a browser and searched for on the web |
+| The window and terminal tab in front are the ones last read; `act` without `expect` needs a read first | `front_changed` | Text typed into a window that came forward on its own |
+| The expected app is in front (`expect`, optional in `act`; actions expect their own) | `wrong_app` | A command typed into a browser and searched for on the web |
 | The app's policy: sending keys (Enter in Teams, Ctrl+Enter in Outlook, Enter in a browser) need `allow="irreversible"` (in `act`, with `expect`); a typed newline in Teams is Shift+Enter | `irreversible` | A half-written message sent |
 | One agent at a time per session window | `input_leased` | Two agents typing into one session |
 | You haven't used this computer's keyboard or mouse in the last 3 s, and stop it while text is sent | `user_active` | Your keystrokes mixing into the agent's |
