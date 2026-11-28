@@ -1,5 +1,5 @@
 """`jharokha` runs the MCP server on stdio. In a shell the same verbs as the tools:
-`jharokha status|apps|read|find|wait|screenshot|do`, with --allow-input `act`. Each
+`jharokha status|apps|read|find|wait|screenshot|do|recent`, with --allow-input `act`. Each
 verb is the server's tool, called in-process, so a shell command is guarded and answers
 exactly as the tool does."""
 
@@ -64,6 +64,20 @@ def main() -> None:
         help="save each distinct frame read (PNG and its OCR as JSON) into DIR, to replay "
         "offline; it holds real names, keep it out of the repo; off by default",
     )
+    p.add_argument(
+        "--ledger",
+        metavar="DIR",
+        type=Path,
+        help="keep a rolling record of what the session showed in DIR (focus, commands, "
+        "messages, mails, jharokha's own jobs) for jharokha_recent; a file PAUSE there "
+        "pauses it; it holds real names, keep it out of the repo; off by default",
+    )
+    p.add_argument(
+        "--ledger-hours",
+        type=float,
+        default=48.0,
+        help="hours the ledger keeps an entry (default 48)",
+    )
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("status")
     sub.add_parser("apps")
@@ -116,6 +130,10 @@ def main() -> None:
     d.add_argument("--args", type=json.loads, default={}, help='JSON, e.g. {"folder": "Inbox"}')
     d.add_argument("--allow", choices=["irreversible"], help="let a step press a key that sends")
     d.add_argument("--dry-run", action="store_true")
+    e = sub.add_parser("recent", help="what the ledger recorded (needs --ledger)")
+    e.add_argument("--since", help="a clock time like 14:00, or minutes ago")
+    e.add_argument("--app")
+    e.add_argument("--text")
     args = p.parse_args()
     source = _source()
     trace = Trace(args.trace, include_text=args.trace_text)
@@ -127,9 +145,19 @@ def main() -> None:
         catalog = _catalog(args.apps)
         acts = _actions(args.apps)
         build_server(
-            source, args.allow_input, catalog, trace, acts, args.window_title, args.capture, keep
+            source,
+            args.allow_input,
+            catalog,
+            trace,
+            acts,
+            args.window_title,
+            args.capture,
+            keep,
+            _ledger(args, watch=True),
         ).run("stdio")
         return
+    if args.cmd == "recent" and args.ledger is None:
+        sys.exit("bad_argument: recent reads the ledger: pass --ledger DIR.")
     if args.cmd == "act" and not args.allow_input:
         sys.exit(f"input_disabled: '{args.cmd}' sends real input; add --allow-input.")
     catalog = _catalog(args.apps)
@@ -145,6 +173,7 @@ def main() -> None:
         args.window_title,
         args.capture,
         keep,
+        _ledger(args, watch=False),
     )
     done, error = asyncio.run(_run(server, calls))
     for text, image in done:
@@ -154,6 +183,15 @@ def main() -> None:
         print(text)
     if error:
         sys.exit(error)
+
+
+def _ledger(args: argparse.Namespace, watch: bool) -> Any:
+    """The ledger of --ledger; its watcher runs only in the server, never for one verb."""
+    if args.ledger is None:
+        return None
+    from jharokha.core.ledger import Ledger
+
+    return Ledger(args.ledger, args.ledger_hours, watch=watch)
 
 
 def _region(v: str) -> str | list[int]:
@@ -216,6 +254,8 @@ def _calls(args: argparse.Namespace, catalog: Catalog) -> list[tuple[str, dict[s
     if cmd == "do":
         d = given(action=args.action, args=args.args, allow=args.allow, dry_run=args.dry_run)
         return [("jharokha_do", d)]
+    if cmd == "recent":
+        return [("jharokha_recent", given(since=args.since, app=args.app, text=args.text))]
     # act
     text = args.text
     if args.stdin:
