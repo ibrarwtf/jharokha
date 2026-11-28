@@ -198,6 +198,7 @@ def test_messages_seen_again_and_titles_read_twice_are_stored_once(tmp_path: Pat
     assert [e["kind"] for e in s.entries()] == ["focus", "teams", "focus"]
     assert ledger._chat("9 Chat Shared Notes +1") == ""
     assert ledger._chat("Kite club  Chat  Files  +2") == "Kite club"
+    assert ledger._chat("Wren Odu..., +2 (2 Chat Shared Notes +1") == "Wren Odu..., +2"
 
 
 def test_the_watcher_stands_back_while_a_tool_call_runs(tmp_path: Path) -> None:

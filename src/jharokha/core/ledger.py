@@ -446,9 +446,10 @@ _TABS = re.compile(r"\s*\bChat\s+(?:Shared|Files|Notes|Photos)\b.*$", re.I)
 
 
 def _chat(header: str) -> str:
-    """A chat's name from its header row: the tabs after it cut off, and an avatar's
-    initials or a digit read alone dropped."""
-    name = _TABS.sub("", header).strip(" ,(")
+    """A chat's name from its header row: the tabs after it cut off, with the rename
+    pencil OCR reads as a bracket and a digit (`(2`), and an avatar's initials or a digit
+    read alone dropped."""
+    name = re.sub(r"\s+\(\S?$", "", _TABS.sub("", header)).strip(" ,(")
     return "" if len(name) <= 2 else name
 
 
