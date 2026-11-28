@@ -13,11 +13,8 @@ is sent."""
 
 from __future__ import annotations
 
-import json
-import os
-import time
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +34,14 @@ BLUE_OVER_RED, BLUE_OVER_GREEN, BLUE_MIN = 80, 30, 140
 PLAIN = 40  # the most a channel varies along the taskbar's plain colour beside a mark
 GREY_SPREAD, GREY_LEVEL = 24, (50, 175)  # a dot's channels differ this little, within these
 SCALE_W = 15  # px: bars wider than this are the larger taskbar scale's
+# An icon over its mark, by scale (larger?): its side and the rows between its lower edge
+# and the marks' row, the same at the top and the bottom; and the plain margin a picture of
+# it keeps round it (less than half the gap to the next icon at either scale).
+ICON = {True: (30, 7), False: (20, 12)}
+ICON_PAD = 3
+# px an icon is looked for either side of where its mark puts it: a bar's centre moves a
+# pixel as it grows, and the icon's row is fixed by the marks'.
+PLAY_X, PLAY_Y = 3, 1
 
 # A place on the taskbar is learnt as an app after this many sure readings there, this far
 # apart: a dialog over another app's window reads as that app for as long as it is open,
@@ -70,6 +75,12 @@ class Front:
     x: int | None
     width: int  # the bar's width, or the widest dot's: the scale the marks are drawn at
     tab: int | None = None
+    dots: tuple[int, ...] = field(default=(), compare=False)  # the other marks' centres
+
+    @property
+    def wide(self) -> bool:
+        """Whether the marks are the larger taskbar scale's; only a bar tells."""
+        return self.width > SCALE_W
 
     def same(self, other: Front) -> bool:
         """Whether two frames have the same window in front: the bar under the same icon,
@@ -84,6 +95,14 @@ class Front:
         """Whether a terminal shows the same tab selected on both frames; a frame where no
         tab is seen (a dialog over the strip) does not count as a change."""
         return self.tab is None or other.tab is None or self.tab == other.tab
+
+
+def icon_box(f: Front, x: int) -> tuple[int, int, int, int]:
+    """The picture of the icon over the mark at x on f's taskbar: the icon and a plain
+    margin round it (x, y, w, h). f must show a bar, the only mark that tells the scale."""
+    side, gap = ICON[f.wide]
+    n = side + 2 * ICON_PAD
+    return (x - side // 2 - ICON_PAD, f.row - gap - side - ICON_PAD, n, n)
 
 
 @dataclass(frozen=True)
@@ -197,11 +216,12 @@ def _in_strip(strip: np.ndarray, side: str, y0: int) -> tuple[int, Front | None]
     if len(row) + len(on) < 2:
         return 0, None
     cy = y0 + round(row[0].cy)
+    dots = tuple(sorted((d.x0 + d.x1) // 2 for d in row))
     if not on:
-        return len(row), Front(side, cy, None, max(d.w for d in row))
+        return len(row), Front(side, cy, None, max(d.w for d in row), dots=dots)
     bar = max(on, key=lambda p: p.w)
     # a bar counts double: a row with one is the taskbar's more surely than dots alone
-    return len(row) + 2, Front(side, cy, (bar.x0 + bar.x1) // 2, bar.w)
+    return len(row) + 2, Front(side, cy, (bar.x0 + bar.x1) // 2, bar.w, dots=dots)
 
 
 class Places:
@@ -214,91 +234,154 @@ class Places:
     task list, a pop-out) over a big one of another app reads as the app behind. So a place
     is learnt only after SIGHTINGS sure readings of the same app there, SIGHTING_GAP_S
     apart, with no sure reading of another app in between; a remembered place read surely
-    as another app forgets every place (icons shift together), and so does a taskbar that
-    moved or changed scale. Forgetting is the safe side: the text decides again.
+    as another app forgets every place, and so does a taskbar that moved or changed scale.
+    Forgetting is the safe side: the text decides again.
 
-    With path, the places are kept in that file across runs (app ids, bar positions, the
-    taskbar's layout and a time; no text). Icons may have moved while no server ran, so a
-    kept place is only where a click brings its app forward (a wrong click shows another
-    app, which the caller sees) until one sure reading there this run confirms it; a sure
-    reading that disagrees with any kept place drops them all."""
+    Given the frames, a place learnt also keeps its icon's picture (core.environment), and
+    every later frame looks for the known pictures over the taskbar's marks: an icon that
+    moved (one pinned, closed or reordered, the taskbar moved to the other edge) moves its
+    place with it, and `where` gives each app's icon where it is now, in front or not. A
+    picture that is not found surely moves nothing.
+
+    With path, the pictures are kept in that file across runs (pixels of icons, no text,
+    no places). One from an earlier run is where a click brings its app forward as soon as
+    it is found on screen, but decides nothing about the app in front until one sure
+    reading with the bar under it confirms it this run; a sure reading of another app
+    there, or of that app elsewhere, drops it."""
 
     def __init__(self, path: Path | None = None) -> None:
+        from jharokha.core.environment import Environment
+
         self._layout: tuple[str, int, bool] | None = None
         self._known: dict[int, tuple[str, int]] = {}  # bar x -> app, bar width
         # places read surely but not learnt yet: x -> app, bar width, sightings, last one's time
         self._seen: dict[int, tuple[str, int, int, float]] = {}
-        self._path = path
-        self._kept_layout: tuple[str, int, bool] | None = None
-        self._kept: dict[int, tuple[str, int]] = {}  # from an earlier run, not confirmed yet
-        self._written: dict[str, Any] | None = None
-        if path is not None:
-            self._load(path)
+        self.env = Environment(path)
+        # the pictures found on the frame looked at last: app -> x, trusted; the one at the bar
+        self._frame: Frame | None = None
+        self._found: dict[str, tuple[int, bool]] = {}
+        self._at_bar: str | None = None
 
     @staticmethod
     def _key(f: Front) -> tuple[str, int, bool]:
         # On a taskbar at the top the marks' row is the same at both scales: the bar's
         # width tells them apart.
-        return (f.side, f.row, f.width > SCALE_W)
+        return (f.side, f.row, f.wide)
 
     @staticmethod
     def _at(table: Mapping[int, tuple[Any, ...]], x: int, width: int) -> int | None:
         """The place in table under the same icon as a bar at x (Front.same's test)."""
         return next((k for k, v in table.items() if abs(k - x) <= max(width, v[1])), None)
 
-    def app(self, f: Front | None) -> str | None:
-        """The app learnt at the bar's place on f; None when the place is not known yet."""
+    @staticmethod
+    def kind(f: Front) -> str:
+        """The environment's kind for f's icons: a picture is of one scale."""
+        return "taskbar-large" if f.wide else "taskbar-small"
+
+    def _relayout(self, f: Front) -> None:
+        if self._key(f) != self._layout:
+            self._layout, self._known, self._seen = self._key(f), {}, {}
+
+    def look(self, f: Front | None, frame: Frame | None) -> None:
+        """Finds the known pictures over f's marks on frame and moves the places learnt this
+        run to where their icons are now. Once per frame; app, where and learn call it."""
+        if frame is None or frame is self._frame:
+            return
+        self._frame, self._found, self._at_bar = frame, {}, None
+        if f is None or f.x is None or not self.env.keys(self.kind(f)):
+            return
+        self._relayout(f)
+        hits: dict[str, list[tuple[int, bool]]] = {}
+        for x in (f.x, *f.dots):
+            x0, y0, w, h = icon_box(f, x)
+            m = self.env.find(
+                self.kind(f), frame, (x0 - PLAY_X, y0 - PLAY_Y, w + 2 * PLAY_X, h + 2 * PLAY_Y)
+            )
+            if m is not None:
+                hits.setdefault(m.key, []).append((x, m.trusted))
+                if x == f.x:
+                    self._at_bar = m.key
+        # an app's icon is on the taskbar once: a picture over two marks is unsure of both
+        self._found = {a: xs[0] for a, xs in hits.items() if len(xs) == 1}
+        if self._at_bar not in self._found:
+            self._at_bar = None
+        for app, (x, trusted) in self._found.items():
+            if not trusted:
+                continue
+            for k in [k for k, (a, w) in self._known.items() if a == app or abs(k - x) <= w]:
+                del self._known[k]
+            self._known[x] = (app, f.width)
+
+    def app(self, f: Front | None, frame: Frame | None = None) -> str | None:
+        """The app learnt at the bar's place on f; None when the place is not known yet, or
+        frame shows the bar under an icon that is not that app's picture (another app's icon
+        moved there, or its own under something the picture does not match): the text
+        decides then."""
+        self.look(f, frame)
         if f is None or f.x is None or self._key(f) != self._layout:
             return None
         k = self._at(self._known, f.x, f.width)
-        return None if k is None else self._known[k][0]
+        if k is None:
+            return None
+        app = self._known[k][0]
+        if frame is not None and frame is self._frame and self._at_bar != app:
+            if app in self.env.keys(self.kind(f)):
+                return None
+        return app
 
-    def where(self, f: Front | None) -> dict[str, int]:
-        """The x of each app's place on f's taskbar: where a click brings that app forward.
-        Icons move when one is pinned, closed or reordered, so a place learnt this run is
-        surer than a point measured once, and one kept from an earlier run is the next best;
-        empty while f shows no bar to tell the taskbar's scale by."""
+    def where(self, f: Front | None, frame: Frame | None = None) -> dict[str, int]:
+        """The x of each app's icon on f's taskbar: where a click brings that app forward.
+        A place learnt this run (moved to its icon's picture on frame, when given), else a
+        kept picture found on frame; empty while f shows no bar to tell the scale by."""
+        self.look(f, frame)
         if f is None or f.x is None:
             return {}
-        key = self._key(f)
-        out = {app: x for x, (app, _) in self._kept.items()} if key == self._kept_layout else {}
-        if key == self._layout:
+        out = {a: x for a, (x, _) in self._found.items()} if frame is self._frame else {}
+        if self._key(f) == self._layout:
             out.update({app: x for x, (app, _) in self._known.items()})
         return out
 
-    def learn(self, f: Front | None, app: str | None, confidence: float, now: float) -> None:
+    def learn(
+        self,
+        f: Front | None,
+        app: str | None,
+        confidence: float,
+        now: float,
+        frame: Frame | None = None,
+    ) -> None:
         """One frame's evidence: its front, the app its text names and how surely, at now
-        (seconds, monotonic)."""
-        self._learn(f, app, confidence, now)
-        if self._path is not None:
-            self._save(self._path)
-
-    def _learn(self, f: Front | None, app: str | None, confidence: float, now: float) -> None:
+        (seconds, monotonic), and its pixels for the icons' pictures."""
+        self.look(f, frame)
         if f is None or f.x is None:
             return  # without a bar the width is a dot's, which says nothing of the scale
-        if self._key(f) != self._layout:
-            self._layout, self._known, self._seen = self._key(f), {}, {}
+        self._relayout(f)
         if app is None or app == GENERIC or confidence < EXPECT_CONFIDENCE:
             return
+        kind, looked = self.kind(f), frame is not None and frame is self._frame
+        if looked:
+            pic = self._at_bar
+            if pic is not None and pic != app:
+                # the icon there is another app's, or the text misread a window over another:
+                # both pictures are suspect, and every place with them
+                self.env.drop(kind, pic)
+                self.env.drop(kind, app)
+                self._known, self._seen, self._found, self._at_bar = {}, {}, {}, None
+            elif pic is None and app in self._found and not self._found[app][1]:
+                self.env.drop(kind, app)  # a kept picture of it elsewhere: not its icon now
+                del self._found[app]
+            elif pic == app and not self.env.trusted(kind, app):
+                # the icon held while no server ran: one sure reading confirms what two
+                # readings apart taught then
+                self.env.confirm(kind, app)
+                self._found[app] = (f.x, True)
+                self.look_again(f, frame)
         k = self._at(self._known, f.x, f.width)
         if k is not None:
             if self._known[k][0] == app:
+                if looked and app not in self.env.keys(kind):
+                    self._keep(f, app, frame)
                 return
-            self._known, self._seen, self._kept = {}, {}, {}
-        if self._kept and self._key(f) == self._kept_layout:
-            k = self._at(self._kept, f.x, f.width)
-            elsewhere = any(a == app for x, (a, _) in self._kept.items() if x != k)
-            if k is not None and self._kept[k][0] == app and not elsewhere:
-                # the place held while no server ran: one sure reading confirms what two
-                # readings apart taught then
-                del self._kept[k]
-                s = self._at(self._seen, f.x, f.width)
-                if s is not None:
-                    del self._seen[s]
-                self._known[f.x] = (app, f.width)
-                return
-            if k is not None or elsewhere:
-                self._kept = {}  # icons moved meanwhile: every kept place is suspect
+            self._known, self._seen = {}, {}
         k = self._at(self._seen, f.x, f.width)
         if k is None or self._seen[k][0] != app:
             if k is not None:
@@ -308,45 +391,29 @@ class Places:
             self._seen[k] = (app, f.width, self._seen[k][2] + 1, now)
         if self._seen[k][2] >= SIGHTINGS:
             self._known[k] = (app, self._seen.pop(k)[1])
+            if looked:
+                self._keep(f, app, frame)
 
-    def _state(self) -> dict[str, Any]:
-        """What is kept: the places learnt this run, and kept ones not contradicted for apps
-        not learnt yet; the kept ones alone while nothing is learnt (a run that never saw
-        that taskbar has nothing to replace them with)."""
-        layout, places = self._kept_layout, dict(self._kept)
-        if self._known:
-            mine = {a for a, _ in self._known.values()}
-            same = self._kept_layout == self._layout
-            places = {x: v for x, v in places.items() if same and v[0] not in mine}
-            layout = self._layout
-            places.update(self._known)
-        if not places:
-            return {"layout": None, "places": []}
-        rows = [{"app": a, "x": x, "width": w} for x, (a, w) in sorted(places.items())]
-        return {"layout": list(layout) if layout else None, "places": rows}
+    def look_again(self, f: Front, frame: Frame | None) -> None:
+        self._frame = None
+        self.look(f, frame)
 
-    def _load(self, path: Path) -> None:
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-            side, row, wide = data["layout"]
-            kept = {int(p["x"]): (str(p["app"]), int(p["width"])) for p in data["places"]}
-        except (OSError, ValueError, TypeError, KeyError):
-            return  # none yet, or not ours to read: learnt afresh
-        self._kept_layout, self._kept = (str(side), int(row), bool(wide)), kept
-        self._written = self._state()
+    def _keep(self, f: Front, app: str, frame: Frame | None) -> None:
+        """The icon over the bar on frame kept as app's picture, its badge corner left out."""
+        from jharokha.core.environment import crop
 
-    def _save(self, path: Path) -> None:
-        state = self._state()
-        if state == self._written:
+        if frame is None or f.x is None:
             return
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps({**state, "saved_s": round(time.time())}), "utf-8")
-            os.replace(tmp, path)  # a reader never sees half a file
-            self._written = state
-        except OSError:
-            pass  # the places still work for this run; the next learning tries again
+        px = crop(frame, icon_box(f, f.x))
+        if px is None:
+            return
+        side = ICON[f.wide][0]
+        mask = np.ones(px.shape[:2], bool)
+        # Windows draws an icon's badge (unread count, status, attention) over its upper
+        # right corner, and it comes and goes
+        mask[: ICON_PAD + side // 2, ICON_PAD + side // 2 :] = False
+        self.env.learn(self.kind(f), app, px, mask)
+        self.look_again(f, frame)
 
 
 class Tabs:
