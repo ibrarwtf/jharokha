@@ -68,6 +68,7 @@ is none of the guard's business: its app's policy names no key."""
 from __future__ import annotations
 
 import difflib
+import ntpath
 import re
 import tomllib
 from collections.abc import Mapping
@@ -124,6 +125,8 @@ FAIL_CODES = {
     "unknown": "the command was sent; whether it ended cannot be read now",
     "edit_count": "the text to replace is not in the file exactly once; nothing was written",
     "clipboard_mismatch": "the clipboard did not reach the session as sent; nothing written",
+    "path_not_found": "the folder a file was to be written in does not exist; nothing written",
+    "file_not_found": "no file at the path to edit; nothing was written",
 }
 PARAMS: dict[str, tuple[str, ...]] = {
     "focus": ("app", "view", "switch", "spot", "window", "tab"),
@@ -1795,6 +1798,13 @@ class Runner:
         finally:
             restore()
         assert r.prompt is not None
+        if sh.no_folder(r.lines):
+            raise _Fail(
+                f"nothing was written: the folder {ntpath.dirname(path)!r} does not exist "
+                "(relative to the shell's location). Create it with terminal.run "
+                "(New-Item -ItemType Directory) or give another path",
+                code="path_not_found",
+            )
         check = sh.check_hash(r.lines, want)
         size = len(text.encode("utf-8"))
         self.res.fields.update({"sha256": want, "size": size, "hash_check": check})
@@ -1827,6 +1837,12 @@ class Runner:
         self.res.exit_code = r.prompt.code
         self.res.output = r.lines
         kind, count, sha = sh.edit_result(r.lines)
+        if kind == "no_file":
+            raise _Fail(
+                f"nothing was written: no file at {path!r} (a relative path is taken from the "
+                f"shell's location, {r.prompt.cwd!r})",
+                code="file_not_found",
+            )
         if kind == "clip_bad":
             raise _Fail(
                 "the clipboard did not reach the session as sent (old and new arrived with "

@@ -1003,10 +1003,7 @@ def test_write_file_holds_the_clipboard_types_one_command_and_checks_the_hash():
     a = actions.builtin()["terminal.write_file"]
     r = Runner(ex).run(a, {"path": "C:\\t\\out.txt", "text": text})
     assert r.ok and r.fields["hash_check"] == "exact" and r.fields["size"] == len(text)
-    assert ex.ran == [
-        "Get-Clipboard -Raw | Set-Content -NoNewline -Encoding utf8 -LiteralPath 'C:\\t\\out.txt'; "
-        "(Get-FileHash -Algorithm SHA256 -LiteralPath 'C:\\t\\out.txt').Hash"
-    ]
+    assert ex.ran == [sh.write_file("C:\\t\\out.txt")]
     assert ex.held == [text, None] and not any(i.startswith("paste") for i in ex.inputs)
     assert not any(text.split("\n")[0] in i for i in ex.inputs)  # nothing of it typed
 
@@ -1014,6 +1011,11 @@ def test_write_file_holds_the_clipboard_types_one_command_and_checks_the_hash():
     r = Runner(ex).run(a, {"path": "out.txt", "text": text})
     assert not r.ok and "SHA-256" in r.failed["reason"] and ex.held == [text, None]  # type: ignore[index]
     assert r.fields["hash_check"] == "mismatch"
+    # a folder that does not exist is said so, not taken for a clipboard that went wrong
+    ex = Shell(["nofolder"])
+    r = Runner(ex).run(a, {"path": "C:\\t\\new\\out.txt", "text": text})
+    assert not r.ok and r.failed and r.failed["code"] == "path_not_found"
+    assert "'C:\\\\t\\\\new'" in r.failed["reason"] and ex.held == [text, None]
 
 
 def test_a_scroll_back_doubles_its_stride_and_a_run_ends_scrolled_down():
@@ -1382,6 +1384,9 @@ def test_edit_once_replaces_only_a_text_found_once_through_the_clipboard():
     ex.prints = ["clip=bad"]
     r = Runner(ex).run(edit, {"path": "f.py", "old": "a = 1", "new": "a = 2"})
     assert r.failed["code"] == "clipboard_mismatch"  # type: ignore[index]
+    ex.prints = ["nofile"]
+    r = Runner(ex).run(edit, {"path": "f.py", "old": "a = 1", "new": "a = 2"})
+    assert r.failed["code"] == "file_not_found" and "'f.py'" in r.failed["reason"]  # type: ignore[index]
     r = Runner(ex).run(edit, {"path": "f.py", "old": "", "new": "x"})
     assert r.failed["code"] == "bad_argument"  # type: ignore[index]
     plan = Runner(ex).run(edit, {"path": "f.py", "old": "secret", "new": "x"}, dry_run=True)

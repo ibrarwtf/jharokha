@@ -165,10 +165,16 @@ def test_wrapped_lines_dot_source_and_number():
 def test_write_file_reads_the_clipboard_and_prints_the_hash():
     cmd = sh.write_file("C:\\a\\it's.txt")
     assert cmd.startswith(
-        "Get-Clipboard -Raw | Set-Content -NoNewline -Encoding utf8 -LiteralPath 'C:\\a\\it''s.txt'"
+        "$d=Split-Path -LiteralPath 'C:\\a\\it''s.txt'; "
+        "if($d -and -not(Test-Path -LiteralPath $d)){'nofolder'} else { "
     )
-    assert cmd.endswith("(Get-FileHash -Algorithm SHA256 -LiteralPath 'C:\\a\\it''s.txt').Hash")
+    assert (
+        "Get-Clipboard -Raw | Set-Content -NoNewline -Encoding utf8 -LiteralPath 'C:\\a\\it''s.txt'"
+        in cmd
+    )
+    assert cmd.endswith("(Get-FileHash -Algorithm SHA256 -LiteralPath 'C:\\a\\it''s.txt').Hash }")
     assert "\n" not in cmd
+    assert sh.no_folder(["nofolder"]) and not sh.no_folder(["AB" * 32])
     text = "line one\nline two\n"
     assert sh.sha256(text) == hashlib.sha256(text.encode()).hexdigest()
 
@@ -224,7 +230,9 @@ def test_a_page_from_the_kept_lines_says_their_count():
 
 def test_edit_once_reads_plain_json_and_checks_what_arrived():
     cmd = sh.edit_once("C:\\a\\it's.py", "é\n", "x")
-    assert "$p='C:\\a\\it''s.py'" in cmd and "Get-Clipboard -Raw|ConvertFrom-Json" in cmd
+    # the path resolved from the shell's location, not .NET's process directory
+    assert "$p=Convert-Path -LiteralPath 'C:\\a\\it''s.py' -EA 0" in cmd
+    assert "Get-Clipboard -Raw|ConvertFrom-Json" in cmd and "if(-not $p){'nofile'}" in cmd
     assert "-ne 2 -or $j.new.Length -ne 1" in cmd  # lengths in UTF-16 units, as .NET counts
     assert sh.utf16_len("a😀") == 3
     assert "\n" not in cmd and cmd.isascii()
@@ -233,4 +241,5 @@ def test_edit_once_reads_plain_json_and_checks_what_arrived():
     assert sh.edit_result(["count=1", f"sha256={h[:40]}", h[40:]]) == ("count", 1, h.lower())
     assert sh.edit_result(["count=2"]) == ("count", 2, None)
     assert sh.edit_result(["clip=bad"])[0] == "clip_bad"
+    assert sh.edit_result(["nofile"])[0] == "no_file"
     assert sh.edit_result(["Exception: file not found"])[0] == "unknown"

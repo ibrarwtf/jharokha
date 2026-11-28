@@ -343,15 +343,19 @@ def utf16_len(s: str) -> int:
 def edit_once(path: str, old: str, new: str) -> str:
     """The command that replaces the one occurrence of old in the file at path by new,
     both read from this machine's clipboard as JSON {"old", "new"} (readable text, never
-    typed or shown). It prints `clip=bad` and writes nothing when the clipboard did not
-    arrive as sent (told by the lengths), else `count=N`, the occurrences of old (ordinal,
+    typed or shown). It prints `nofile` when no file is at path (relative to the shell's
+    location), `clip=bad` and writes nothing when the clipboard did not arrive as sent
+    (told by the lengths), else `count=N`, the occurrences of old (ordinal,
     overlapping ones counted), and only when N is 1 writes the file (UTF-8, its BOM kept
     or not; in a CRLF file, old and new given with LF take CRLF) and prints `sha256=` and
     the file's new hash."""
     q = path.replace("'", "''")
+    # .NET resolves a relative path against the process's directory, not the shell's
+    # location: the path is resolved by PowerShell first, and a missing file said so.
     return (
-        f"$j=Get-Clipboard -Raw|ConvertFrom-Json; $p='{q}'; "
-        f"if($j.old.Length -ne {utf16_len(old)} -or $j.new.Length -ne {utf16_len(new)})"
+        f"$j=Get-Clipboard -Raw|ConvertFrom-Json; $p=Convert-Path -LiteralPath '{q}' -EA 0; "
+        "if(-not $p){'nofile'} "
+        f"elseif($j.old.Length -ne {utf16_len(old)} -or $j.new.Length -ne {utf16_len(new)})"
         "{'clip=bad'} else { $b=[IO.File]::ReadAllBytes($p); "
         "$m=$b.Length -ge 3 -and $b[0] -eq 239 -and $b[1] -eq 187 -and $b[2] -eq 191; "
         "$t=[IO.File]::ReadAllText($p); $o=$j.old; $w=$j.new; "
@@ -375,9 +379,11 @@ _SHA = re.compile(r"sha256=([0-9A-Za-z]{64})")
 
 
 def edit_result(lines: list[str]) -> tuple[str, int | None, str | None]:
-    """What an edit_once command printed: ('clip_bad' | 'count' | 'unknown', the count of
-    occurrences, the new SHA-256 as read, lowercased)."""
+    """What an edit_once command printed: ('no_file' | 'clip_bad' | 'count' | 'unknown', the
+    count of occurrences, the new SHA-256 as read, lowercased)."""
     text = "".join("".join(ln.split()) for ln in lines)
+    if "nofile" in text and _COUNT.search(text) is None:
+        return "no_file", None, None
     if "clip=bad" in text:
         return "clip_bad", None, None
     c = _COUNT.search(text)
@@ -389,12 +395,21 @@ def edit_result(lines: list[str]) -> tuple[str, int | None, str | None]:
 
 def write_file(path: str) -> str:
     """The command that writes this machine's clipboard to path as UTF-8 without a BOM,
-    the text as it is, and prints the file's SHA-256."""
+    the text as it is, and prints the file's SHA-256; or prints `nofolder` and writes
+    nothing when the folder it goes in does not exist (Set-Content's own error would be
+    read as a hash that does not match)."""
     q = path.replace("'", "''")
     return (
+        f"$d=Split-Path -LiteralPath '{q}'; "
+        "if($d -and -not(Test-Path -LiteralPath $d)){'nofolder'} else { "
         f"Get-Clipboard -Raw | Set-Content -NoNewline -Encoding utf8 -LiteralPath '{q}'; "
-        f"(Get-FileHash -Algorithm SHA256 -LiteralPath '{q}').Hash"
+        f"(Get-FileHash -Algorithm SHA256 -LiteralPath '{q}').Hash }}"
     )
+
+
+def no_folder(lines: list[str]) -> bool:
+    """Whether a write_file command found no folder to write in."""
+    return "nofolder" in "".join("".join(ln.split()) for ln in lines)
 
 
 def sha256(text: str) -> str:
