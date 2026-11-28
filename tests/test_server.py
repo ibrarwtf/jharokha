@@ -153,13 +153,14 @@ async def test_act_is_opt_in_one_tool_for_every_input(source):
     r = await call(source, "jharokha_act", op="scroll")
     assert r.is_error and "Unknown tool" in text(r)
     async with Client(build_server(source, allow_input=True)) as c:
+        await c.call_tool("jharokha_status", {})  # a look to send against
         tools = {t.name: t for t in (await c.list_tools()).tools}
         assert tools["jharokha_act"].annotations.read_only_hint is False  # type: ignore[union-attr]
         r = await c.call_tool("jharokha_act", {"op": "scroll", "ticks": -1, "show": "full"})
         assert "L0 [10,-10] Build succeeded" in text(r)
         r = await c.call_tool("jharokha_act", {"op": "scroll", "ticks": 1})
         assert "(no text changed)" in text(r)  # lines moved, none appeared
-        assert "Nothing changed on screen" in text(r)
+        assert "changed=true" in text(r) and "No text changed; pixels did" in text(r)
         r = await c.call_tool("jharokha_act", {"op": "scroll", "target": [9999, 0]})
         assert r.is_error and text(r).startswith("region_out_of_bounds")
         r = await c.call_tool("jharokha_act", {"op": "click"})
@@ -168,19 +169,24 @@ async def test_act_is_opt_in_one_tool_for_every_input(source):
 
 async def test_input_returns_what_changed_after_the_screen_settles(source):
     async with Client(build_server(source, allow_input=True)) as c:
+        await c.call_tool("jharokha_status", {})  # a look to send against
         r = await c.call_tool("jharokha_act", {"op": "type", "text": "hello"})
-        assert "settled_ms=" in text(r) and "changed:" in text(r) and " now=" in text(r)
+        assert "changed=true settled_ms=" in text(r) and " now=" in text(r)
+        assert " text:" in text(r)
         assert "+ L3 [10,230] typed hello" in text(r)
         assert "Nothing changed" not in text(r) and " was=" not in text(r)
         assert "Build succeeded" not in text(r)
         r = await c.call_tool("jharokha_act", {"op": "press", "keys": "enter", "show": "none"})
-        assert text(r).startswith("op=press settled_ms=") and "screen_text" not in text(r)
+        assert text(r).startswith(
+            "op=press changed=true settled_ms="
+        ) and "screen_text" not in text(r)
         r = await c.call_tool("jharokha_act", {"op": "click", "target": [5, 5]})
         assert "[10,200] clicked left at 5,5" in text(r)
 
 
 async def test_until_waits_for_a_condition_after_input(source):
     async with Client(build_server(source, allow_input=True)) as c:
+        await c.call_tool("jharokha_status", {})  # a look to send against
         r = await c.call_tool("jharokha_act", {"op": "type", "text": "dir", "until": "typed dir"})
         assert "until_ms=" in text(r)
         until = {"regex": r"typed \w$"}
@@ -200,6 +206,7 @@ async def test_until_waits_for_a_condition_after_input(source):
 
 async def test_click_type_press_targets(source):
     async with Client(build_server(source, allow_input=True)) as c:
+        await c.call_tool("jharokha_status", {})  # a look to send against
 
         async def act(**args: Any) -> Any:
             return await c.call_tool("jharokha_act", args)
@@ -350,9 +357,11 @@ async def test_terminal_run_through_do_reads_status_and_output_once_setup_prepar
 
 async def test_expect_refuses_input_unless_that_app_is_in_front(source):
     async with Client(build_server(source, allow_input=True)) as c:
+        await c.call_tool("jharokha_status", {})  # a look to send against
         tools = {t.name: t for t in (await c.list_tools()).tools}
         assert "expect" in tools["jharokha_act"].input_schema["properties"]
-        assert "wrong_app" in (tools["jharokha_act"].description or "")
+        # not required, so not described beyond the irreversible keys; still checked
+        assert "wrong_app" not in (tools["jharokha_act"].description or "")
         assert "allow='irreversible'" in (tools["jharokha_act"].description or "")
         for args in (
             {"op": "click", "target": [20, 30]},
@@ -437,6 +446,7 @@ async def test_the_front_apps_policy_shapes_and_holds_back_keys():
     catalog = apps.catalog(apps.parse(POLICY_APP))
     refused = "irreversible: enter is irreversible in chat.main"
     async with Client(build_server(source, allow_input=True, catalog=catalog)) as c:
+        await c.call_tool("jharokha_status", {})  # a look to send against
 
         async def act(**args: Any) -> Any:
             return await c.call_tool("jharokha_act", args)
@@ -470,6 +480,7 @@ async def test_input_is_traced_when_asked(source, tmp_path):
     path = tmp_path / "trace.jsonl"
     server = build_server(source, allow_input=True, trace=Trace(path))
     async with Client(server) as c:
+        await c.call_tool("jharokha_status", {})  # a look to send against
         await c.call_tool("jharokha_act", {"op": "type", "text": "secret", "show": "none"})
         await c.call_tool("jharokha_act", {"op": "press", "keys": "enter", "expect": "terminal"})
         await c.call_tool("jharokha_act", {"op": "click", "target": [5, 6], "show": "none"})
@@ -759,6 +770,93 @@ def test_settle_says_whether_the_screen_held_still(source):
     assert s.as_dict()["ended"] == "max"
 
 
+def test_answer_waits_for_a_change_then_for_quiet(source):
+    from jharokha.core.screen import ANSWER_S, Screen
+
+    screen = Screen(source)
+    _, before = screen.frame(None)
+    # nothing changes: no answer, after ANSWER_S
+    s = screen.answer(None, before)
+    assert s.changed is False and s.ms >= ANSWER_S * 1000 and s.head().startswith("changed=false")
+    assert s.as_dict()["changed"] is False
+    # it changed at once and then held: over well before the old 0.4 s floor
+    source.items.append(("typed hello", 10, 230))
+    s = screen.answer(None, before)
+    assert s.changed is True and s.ended == "still" and s.ms < 400
+    assert s.head() == f"changed=true settled_ms={s.ms}"
+
+    class Late(type(source)):  # type: ignore[misc]
+        def frame(self, w):  # noqa: ANN001, ANN202
+            if self.frame_id == 4:  # the answer starts a few looks later
+                self.items = [*self.items, ("dialog", 300, 300)]
+            return super().frame(w)
+
+    late = Late(list(source.items))
+    screen = Screen(late)
+    _, before = screen.frame(None)
+    s = screen.answer(None, before)
+    assert s.changed is True and s.looks >= 4
+
+
+def test_answer_ignores_a_caret_and_change_away_from_a_click_until_late(source):
+    from jharokha.core.screen import ANSWER_S, Screen, watched
+
+    class Caret(type(source)):  # type: ignore[misc]
+        def frame(self, w):  # noqa: ANN001, ANN202
+            f = super().frame(w)
+            if self.frame_id % 2:  # a 2 x 14 px caret blinking: no change, no answer
+                img = f.image()
+                img.paste((0, 0, 0, 255), (200, 100, 202, 114))
+                f = Frame(f.width, f.height, img.tobytes("raw", "BGRA"), f.frame_id, f.ts)
+            return f
+
+    caret = Caret(list(source.items))
+    screen = Screen(caret)
+    _, before = screen.frame(None)
+    assert screen.answer(None, before).changed is False
+    # a click at the top left whose effect is a line far below it: seen once the box
+    # around the point stayed still for ANSWER_S
+    _, before = screen.frame(None)
+    caret.items.append(("a dialog opened", 400, 360))
+    box, area = watched(before, (20, 20))
+    assert box == (0, 0, 170, 170) and area == (0, 0, before.width, before.height)
+    s = screen.answer(None, before, box, area)
+    assert s.changed is True and s.ms >= ANSWER_S * 1000
+    s = screen.answer(None, before, box)  # without the area elsewhere: no answer
+    assert s.changed is False
+
+
+def test_answer_is_capped_for_a_screen_that_never_stops(source):
+    from jharokha.core.screen import Screen
+
+    class Spinner(type(source)):  # type: ignore[misc]
+        def frame(self, w):  # noqa: ANN001, ANN202
+            self.items = [("spinning", 10, 10 + self.frame_id % 2 * 40)]
+            return super().frame(w)
+
+    screen = Screen(Spinner())
+    _, before = screen.frame(None)
+    s = screen.answer(None, before, max_s=0.5)
+    assert s.changed is True and s.ended == "max" and "settle=max" in s.head()
+
+
+async def test_an_input_that_changes_nothing_says_so(source):
+    class Deaf(type(source)):  # type: ignore[misc]
+        def press(self, w, combo, focus_at=None):  # noqa: ANN001, ANN202
+            pass  # the key lands nowhere: the screen stays as it was
+
+    deaf = Deaf(list(source.items))
+    async with Client(build_server(deaf, allow_input=True)) as c:
+        await c.call_tool("jharokha_status", {})
+        r = text(await c.call_tool("jharokha_act", {"op": "press", "keys": "f5", "show": "none"}))
+        assert r.startswith("op=press changed=false settled_ms=")
+        assert "Nothing changed on screen: the input missed, or did nothing" in r
+        r = text(await c.call_tool("jharokha_act", {"op": "press", "keys": "f5"}))
+        assert "changed=false" in r and " now=" in r and "Nothing changed on screen" in r
+        r = text(await c.call_tool("jharokha_act", {"op": "click", "target": [20, 30]}))
+        assert "changed=true" in r and "clicked left at 20,30" in r
+
+
 async def test_wait_says_how_it_ended(source):
     got = json.loads(text(await call(source, "jharokha_wait", text="Build succeeded")))
     assert got["ended"] == "appeared" and got["looks"] == 1
@@ -770,6 +868,7 @@ async def test_wait_says_how_it_ended(source):
 
 async def test_until_counts_only_text_new_since_the_input(source):
     async with Client(build_server(source, allow_input=True)) as c:
+        await c.call_tool("jharokha_status", {})  # a look to send against
         # On screen before the input, where it still is: no proof the input did anything.
         until = {"text": "Build succeeded", "timeout_s": 0.5}
         r = await c.call_tool("jharokha_act", {"op": "press", "keys": "x", "until": until})
@@ -844,6 +943,7 @@ async def test_arguments_by_another_name_are_taken_or_refused_with_the_right_one
     are taken or refused naming the right one, never dropped silently (a wait then waits
     for nothing) or answered with a bare "Error executing tool"."""
     async with Client(build_server(source, allow_input=True)) as c:
+        await c.call_tool("jharokha_status", {})  # a look to send against
         r = await c.call_tool("jharokha_act", {"action": "press", "key": "esc", "show": "none"})
         assert not r.is_error and "op=press" in text(r)
         r = await c.call_tool("jharokha_read", {"regoin": "screen"})
@@ -1056,14 +1156,39 @@ async def test_our_own_input_may_change_the_front(source):
         assert not r.is_error
 
 
-async def test_the_front_is_not_checked_without_a_look_or_a_taskbar(source):
+async def test_the_front_is_not_compared_with_a_look_that_saw_no_taskbar(source):
     state: dict[str, int | None] = {"active": 0}
     async with Client(build_server(source, allow_input=True)) as c:
         await c.call_tool("jharokha_read", {})  # no taskbar on this screen
         with_taskbar(source, state)
         r = await c.call_tool("jharokha_act", {"op": "type", "text": "a", "show": "none"})
         assert not r.is_error
-    state["active"] = 1
+
+
+async def test_input_without_expect_needs_a_look_since_the_server_started(source):
+    state: dict[str, int | None] = {"active": 1}
+    with_taskbar(source, state)
     async with Client(build_server(source, allow_input=True)) as c:  # no look yet
+        for args in (
+            {"op": "type", "text": "b"},
+            {"op": "click", "target": [5, 6]},
+            {"op": "click", "target": [210, 380]},  # a taskbar icon too
+            {"op": "scroll"},
+            {"op": "press", "keys": "esc"},
+        ):
+            r = await c.call_tool("jharokha_act", args | {"show": "none"})
+            assert r.is_error and text(r).startswith("front_changed: nothing was read since")
+            assert "Read the screen first" in text(r)
+        # a refusal is no look: a blind retry is refused again
         r = await c.call_tool("jharokha_act", {"op": "type", "text": "b", "show": "none"})
+        assert r.is_error and "nothing was read" in text(r)
+        assert not any(t.startswith(("typed", "clicked", "pressed")) for t, _, _ in source.items)
+        r = await c.call_tool("jharokha_act", {"op": "type", "text": "b", "expect": "generic"})
+        assert not r.is_error  # expect, still checked, stands for the look
+        await c.call_tool("jharokha_status", {})
+        r = await c.call_tool("jharokha_act", {"op": "press", "keys": "esc", "show": "none"})
+        assert not r.is_error
+    async with Client(build_server(source, allow_input=True)) as c:
+        await c.call_tool("jharokha_screenshot", {})  # any reply about the screen is a look
+        r = await c.call_tool("jharokha_act", {"op": "press", "keys": "esc", "show": "none"})
         assert not r.is_error

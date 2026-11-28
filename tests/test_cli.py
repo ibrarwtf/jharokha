@@ -29,7 +29,7 @@ def test_act_needs_allow_input(monkeypatch, source):
 def test_type_from_stdin_with_a_target_and_enter(monkeypatch, source, capsys):
     cmd = "gci 'a b' | % { \"$_\" }"
     run(monkeypatch, source, "--allow-input", "act", "type", "40,50", "--stdin", "--enter",
-        stdin=cmd + "\n")  # fmt: skip
+        "--expect", "generic", stdin=cmd + "\n")  # fmt: skip
     assert f"typed {cmd}\n after a click at 40,50" in source.items[-1][0]
     assert "op=type at=[40,50]" in capsys.readouterr().out
 
@@ -41,18 +41,35 @@ def test_act_is_guarded_and_traced(monkeypatch, source, tmp_path):
             "act", "type", "--text", "hi", "--expect", "teams")  # fmt: skip
     assert not any(t.startswith("typed") for t, _, _ in source.items)
     run(monkeypatch, source, "--allow-input", "--trace", str(path), "act", "press", "--keys",
-        "esc", "--quiet")  # fmt: skip
+        "esc", "--quiet", "--expect", "generic")  # fmt: skip
     recs = [json.loads(line) for line in path.read_text("utf-8").splitlines()]
     assert [(r["action"], r["result"]) for r in recs] == [("type", "wrong_app"), ("press", "sent")]
     assert recs[0]["text"] == "hi" and recs[1]["front_app"] == "generic.screen"
 
 
+def test_act_without_expect_has_no_look_to_check_against(monkeypatch, source):
+    with pytest.raises(SystemExit, match="front_changed: nothing was read"):
+        run(monkeypatch, source, "--allow-input", "act", "click", "20,30", "--quiet")
+    assert not any(t.startswith("clicked") for t, _, _ in source.items)
+
+
 def test_click_a_point_or_a_text(monkeypatch, source, capsys):
     with pytest.raises(SystemExit, match="region_out_of_bounds"):
         run(monkeypatch, source, "--allow-input", "act", "click", "20,9999")
-    run(monkeypatch, source, "--allow-input", "act", "click", "20,30", "--quiet")
+    run(
+        monkeypatch,
+        source,
+        "--allow-input",
+        "act",
+        "click",
+        "20,30",
+        "--quiet",
+        "--expect",
+        "generic",
+    )
     assert source.items[-1][0] == "clicked left at 20,30"
-    run(monkeypatch, source, "--allow-input", "act", "click", "second column", "--quiet")
+    run(monkeypatch, source, "--allow-input", "act", "click", "second column", "--quiet",
+        "--expect", "generic")  # fmt: skip
     assert source.items[-1][0].startswith("clicked left at 3")
     assert capsys.readouterr().out.startswith("op=click")
 

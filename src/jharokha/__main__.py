@@ -102,7 +102,11 @@ def main() -> None:
     a.add_argument("--enter", action="store_true", help="end the text with a newline")
     a.add_argument("--keys", help="for press, e.g. ctrl+c")
     a.add_argument("--ticks", type=int, default=-3, help="for scroll; negative scrolls down")
-    a.add_argument("--expect", help="send nothing unless this app (or app.view) is in front")
+    a.add_argument(
+        "--expect",
+        help="send nothing unless this app (or app.view) is in front; needed, since a shell "
+        "command has no earlier look to check the window against",
+    )
     a.add_argument("--until", help="afterwards, wait until this text is on screen")
     a.add_argument("--timeout", type=float, default=10, help="seconds for --until")
     a.add_argument(

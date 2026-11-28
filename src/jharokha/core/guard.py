@@ -67,11 +67,12 @@ class WrongApp(RuntimeError):
 
 class FrontChanged(RuntimeError):
     """Another window came to the front of the session since the caller last looked, or
-    another tab of the terminal in front was selected (tab)."""
+    another tab of the terminal in front was selected (tab), or the caller has not looked
+    at all yet (unseen)."""
 
-    def __init__(self, message: str, tab: bool = False) -> None:
+    def __init__(self, message: str, tab: bool = False, unseen: bool = False) -> None:
         super().__init__(message)
-        self.tab = tab
+        self.tab, self.unseen = tab, unseen
 
 
 class Irreversible(RuntimeError):
@@ -151,6 +152,12 @@ def refusal(
                 "surely, pass expect='generic'."
             )
         return "wrong_app", out
+    if isinstance(e, FrontChanged) and e.unseen:
+        return "front_changed", (
+            f"{e}; nothing was sent. Read the screen first (jharokha_status or jharokha_read) "
+            "to see what is in front, then send it if it still fits; or pass expect, the app "
+            "it is meant for."
+        )
     if isinstance(e, FrontChanged) and e.tab:
         return "front_changed", (
             f"{e}; nothing was sent. Someone or something selected another tab: read the "
