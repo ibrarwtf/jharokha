@@ -64,9 +64,12 @@ kind = "entries"
 at = [0.2, 0.5]
 box = [0.077, 0.121, 0.3, 0.828]
 
+# A meeting started in the chat lays a banner with a Join button over the top of the pane
+# and pushes the chat's name below the header's box: the region then takes the row under it.
 [app.teams.view.chat.region.header]
 at = [0.65, 0.087]
 box = [0.378, 0.054, 0.622, 0.066]
+banner = "Join"
 
 [app.teams.view.chat.region.thread]
 reader = "list"

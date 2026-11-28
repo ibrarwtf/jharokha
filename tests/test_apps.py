@@ -451,3 +451,21 @@ colour = [46, 46, 46]
 [app.x.view.a.region.r]
 box = [0, 0, 1, 1]
 """)
+
+
+def test_a_banner_over_the_header_pushes_it_down_a_row():
+    header = (200, 0, 440, 40)
+    shown = lines_for([("Search", 260, 4), ("Join", 560, 26), ("Bo Lindqvist", 220, 44)])
+    x, y, w, h = apps.pushed(header, shown, "Join")
+    assert (x, y, w) == header[:3] and 56 <= h < 70  # the name's row, and no further
+    # A meeting chat's header has a Join of its own beside the name: no banner.
+    own = lines_for(
+        [("Search", 260, 4), ("Team sync", 220, 26), ("Join", 560, 26), ("Bo Lindqvist", 220, 44)]
+    )
+    assert apps.pushed(header, own, "Join") == header
+    assert apps.pushed(header, lines_for([("Bo Lindqvist", 220, 26)]), "Join") == header
+    t = apps.parse(
+        'format = 1\n[app.x]\nname = "X"\n[app.x.view.v.region.r]\nbox = [0, 0, 1, 1]\n'
+        'banner = "Join"'
+    )
+    assert t.apps["x"].views["v"].regions["r"].banner == "Join"

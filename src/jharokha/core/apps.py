@@ -69,11 +69,12 @@ from typing import Any
 
 from jharokha.core.geometry import Fraction, choose, to_box
 from jharokha.core.guard import Policy
-from jharokha.core.models import Box, iou
+from jharokha.core.models import Box, Line, inside, iou
 from jharokha.core.people import People
 from jharokha.core.people import parse as parse_people
 from jharokha.core.readers import KINDS, READERS
 from jharokha.core.taskbar import Bar
+from jharokha.core.text import clean
 
 FORMAT = 1
 GENERIC = "generic"
@@ -136,6 +137,7 @@ class Region:
     box: Fraction | None = None
     focus: bool = False
     kind: str | None = None  # a list's items: messages, entries or mails
+    banner: str | None = None  # a banner's button that, shown in the region, pushes it down
 
     @property
     def label(self) -> str:
@@ -377,7 +379,7 @@ def _cues(v: Any, where: str) -> tuple[Cue, ...]:
 
 
 def _region(name: str, t: dict[str, Any], where: str) -> Region:
-    _only(t, ("reader", "kind", "at", "to", "box", "focus"), where)
+    _only(t, ("reader", "kind", "at", "to", "box", "focus", "banner"), where)
     reader = t.get("reader", "text")
     if reader not in READERS:
         raise AppError(f"{where}.reader must be one of {', '.join(READERS)}")
@@ -391,6 +393,9 @@ def _region(name: str, t: dict[str, Any], where: str) -> Region:
     focus = t.get("focus", False)
     if not isinstance(focus, bool):
         raise AppError(f"{where}.focus must be true or false")
+    banner = t.get("banner")
+    if banner is not None and (not isinstance(banner, str) or not banner.strip()):
+        raise AppError(f"{where}.banner must be text")
     return Region(
         name=_id(name, where),
         reader=reader,
@@ -399,7 +404,35 @@ def _region(name: str, t: dict[str, Any], where: str) -> Region:
         box=_frac(t["box"], f"{where}.box") if "box" in t else None,
         focus=focus,
         kind=kind,
+        banner=banner,
     )
+
+
+def pushed(box: Box, lines: list[Line], banner: str) -> Box:
+    """box reaching down over the next row below it when its lowest row is a banner's button
+    alone (banner): a banner drawn across the top of a pane pushes what the region holds
+    down by about its own height, its last row past the region's bottom. A button sharing
+    its row with other text is part of what the region shows (a meeting chat's header has
+    a Join button beside its name), and is no banner. That one row only, and only if it
+    starts within half the region's height: no banner, no change."""
+    x, y, w, h = box
+    held = inside(lines, box)
+    button = next((ln for ln in held if clean(ln.text).strip().lower() == banner.lower()), None)
+    if button is None or any(
+        ln is not button and ln.box[1] + ln.box[3] > button.box[1] for ln in held
+    ):
+        return box
+    below = [
+        ln
+        for ln in lines
+        if y + h <= ln.box[1] <= y + h + h // 2 and ln.box[0] < x + w and ln.box[0] + ln.box[2] > x
+    ]
+    if not below:
+        return box
+    top = min(ln.box[1] for ln in below)
+    row = [ln for ln in below if ln.box[1] < top + min(b.box[3] for b in below)]
+    bottom = max(ln.box[1] + ln.box[3] for ln in row) + 2
+    return (x, y, w, bottom - y)
 
 
 def _view(vid: str, t: dict[str, Any], where: str) -> View:
