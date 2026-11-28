@@ -1492,7 +1492,7 @@ def build_server(
     ) -> str:
         """Run an action: a named, checked sequence of steps in one call, with a structured
         result, such as teams.messages {chat, from, to}, teams.latest {chat, n},
-        teams.draft {chat, text},
+        teams.draft {chat, text}, teams.send {chat},
         outlook.unread {folder}, browser.goto {url}, terminal.run {command, timeout_s}
         (a command's output, exit code and status), terminal.read_file {path, from,
         count} (a page of numbered lines), terminal.write_file {path, text} (from this
