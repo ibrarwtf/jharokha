@@ -192,9 +192,12 @@ def test_messages_seen_again_and_titles_read_twice_are_stored_once(tmp_path: Pat
     o.saw(Sight("teams", "chat", partial=True, messages=[msg]))
     kinds = [e["kind"] for e in s.entries()]
     assert kinds == ["focus", "teams"]
-    # The same text in another chat is another message.
-    o.saw(Sight("teams", "chat", title="Night shift", messages=[msg]))
-    assert [e["kind"] for e in s.entries()] == ["focus", "teams", "focus", "teams"]
+    # A header read as something else entirely is a new focus, but not a new message: the
+    # message is keyed by its sender, time and text, never by a chat name OCR misreads.
+    o.saw(Sight("teams", "chat", title="Kite club Chat Shared", messages=[msg]))
+    assert [e["kind"] for e in s.entries()] == ["focus", "teams", "focus"]
+    assert ledger._chat("9 Chat Shared Notes +1") == ""
+    assert ledger._chat("Kite club  Chat  Files  +2") == "Kite club"
 
 
 def test_the_watcher_stands_back_while_a_tool_call_runs(tmp_path: Path) -> None:
@@ -261,3 +264,20 @@ async def test_the_server_serves_recent_only_with_a_ledger_and_logs_input(
         bad = await c.call_tool("jharokha_recent", {"since": "teatime"})
         assert bad.is_error and bad.content[0].text.startswith("bad_argument")  # type: ignore[union-attr]
     assert book.watcher is None
+
+
+def test_the_second_engine_stops_for_a_tool_call_a_few_boxes_at_a_time() -> None:
+    asked: list[int] = []
+
+    class Engine:
+        def reread(self, frame: Any, boxes: list[Any], margin: float = 0.5) -> list[str]:
+            asked.append(len(boxes))
+            return ["x"] * len(boxes)
+
+    calls = {"waiting": False}
+    y = ledger._Yielding(Engine(), lambda: calls["waiting"])  # type: ignore[arg-type]
+    assert len(y.reread(None, [(0, 0, 1, 1)] * 20)) == 20  # type: ignore[arg-type]
+    assert asked == [8, 8, 4]
+    calls["waiting"] = True
+    with pytest.raises(ledger.Yielded):
+        y.reread(None, [(0, 0, 1, 1)] * 20)  # type: ignore[arg-type]

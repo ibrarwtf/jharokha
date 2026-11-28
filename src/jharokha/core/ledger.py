@@ -41,7 +41,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from jharokha.core import listread, readers
 from jharokha.core import shell as sh
@@ -348,7 +348,7 @@ def look(
         rows = _shell_rows(session, at, lines)
         sight.commands = commands(rows) if rows else []
     elif app == "teams":
-        sight.title = "" if partial else _region_text(session, at, "header", lines)
+        sight.title = "" if partial else _chat(_region_text(session, at, "header", lines))
         sight.messages = _items(session, at, "thread", lines)
     elif app == "outlook" and not partial:  # the focus is the reading pane, not the list
         sight.mails = _items(session, at, "list", lines)
@@ -399,6 +399,10 @@ def _items(session: Session, at: Where, name: str, lines: list[Line]) -> list[di
         if it.kind == "message":
             sender = it.who or it.sender or ("me" if it.own else "")
             text = _cut(it.text)
+            if not sender or not text:
+                # The rest of a message whose header is above the thread's top, or a picture:
+                # kept when a read shows who wrote it, and what.
+                continue
             out.append({"key": k, "sender": _cut(sender, 80), "time": it.clock or it.time})
             out[-1]["text"] = text
         elif it.kind == "mail":
@@ -411,6 +415,17 @@ def _items(session: Session, at: Where, name: str, lines: list[Line]) -> list[di
                 }
             )
     return out
+
+
+# The thread's tabs beside a chat's name in its header (`Chat  Shared  Notes  +1`).
+_TABS = re.compile(r"\s*\bChat\s+(?:Shared|Files|Notes|Photos)\b.*$", re.I)
+
+
+def _chat(header: str) -> str:
+    """A chat's name from its header row: the tabs after it cut off, and an avatar's
+    initials or a digit read alone dropped."""
+    name = _TABS.sub("", header).strip(" ,(")
+    return "" if len(name) <= 2 else name
 
 
 def _alike(a: str, b: str) -> bool:
@@ -474,7 +489,8 @@ class Observer:
             e = {k: v for k, v in m.items() if k != "key"}
             n += self.store.add(
                 e | {"kind": "teams", "app": app, "chat": title},
-                _key("teams", fold(title), m["key"]),
+                # Not by the chat: its name in the header reads differently from look to look.
+                _key("teams", m["key"]),
             )
         for m in sight.mails:
             e = {k: v for k, v in m.items() if k != "key"}
@@ -530,6 +546,28 @@ class Watcher:
         self._stop.set()
 
 
+class _Yielding:
+    """The source as the watcher uses it: the second engine's reads (a terminal's unknown
+    cells, seconds for a fresh screen) go a few boxes at a time and stop for a tool call
+    (Yielded), which would otherwise wait for all of them."""
+
+    STEP = 8
+
+    def __init__(self, source: Source, wanted: Callable[[], bool]) -> None:
+        self._source, self._wanted = source, wanted
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._source, name)
+
+    def reread(self, frame: Frame, boxes: list[Box], margin: float = 0.5) -> list[str]:
+        out: list[str] = []
+        for i in range(0, len(boxes), self.STEP):
+            if self._wanted():
+                raise Yielded
+            out += self._source.reread(frame, boxes[i : i + self.STEP], margin)
+        return out
+
+
 class Ledger:
     """The store, the gate the tools share with the watcher, and the watcher itself."""
 
@@ -545,11 +583,17 @@ class Ledger:
         self.watcher: Watcher | None = None
 
     def start(self, source: Source, session: Session, window_title: str | None) -> None:
-        """Starts the watcher over its own Screen and Session (caches, grids and the last
-        identity of its own, so a tool's never change under it); session gives the catalog."""
+        """Starts the watcher over its own Screen and Session (its own caches, last identity
+        and capture-free, so a tool's never change under it); session gives the catalog and
+        the terminal glyphs it has learnt."""
         if not self.watch or self.watcher is not None:
             return
-        mine = Session(Screen(source), session.catalog)
+        mine = Session(Screen(cast(Source, _Yielding(source, self.gate.wanted))), session.catalog)
+        # The terminal's glyphs and grids are facts about pixels, learnt once (terminal.setup
+        # teaches the font): without them every cell of a fresh read goes to the second
+        # engine, seconds a screen. Shared, never used at once: the gate.
+        mine._stores = session._stores  # noqa: SLF001
+        mine._grids = session._grids  # noqa: SLF001
 
         def grab() -> Frame:
             return mine.screen.frame(window_title)[1]
