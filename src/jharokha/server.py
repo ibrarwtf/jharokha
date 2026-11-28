@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import difflib
 import functools
+import hashlib
 import json
 import re
 import time
@@ -243,12 +244,15 @@ def build_server(
     actions: Mapping[str, act.Action] | None = None,
     window_title: str | None = None,
     capture: Path | None = None,
+    keep: Path | None = None,
 ) -> MCPServer:
     """trace, when enabled, gets a record of every input that reached the input guard: what
     was sent, or the error that stopped it. actions are what jharokha_do runs (default the
     built-ins). window_title (part of the title) picks the session window when more than
     one is open: one session a server, so no tool takes it. capture, a directory, gets each
-    distinct frame a tool or action step read (core.capture)."""
+    distinct frame a tool or action step read (core.capture). keep, a directory, holds the
+    taskbar places learnt (core.front.Places) across runs, in a file named by a hash of the
+    window's title; only with allow_input, the only use of them."""
     screen = Screen(source)
     frames = Capture(capture)
     session = Session(screen, catalog or apps.catalog(), frames)
@@ -313,7 +317,11 @@ def build_server(
         if seen["mem"] is None:
             from jharokha.core.front import Places, Tabs
 
-            seen["mem"] = (Places(), Tabs())
+            path = None
+            if keep is not None and screen.title is not None:
+                name = hashlib.sha256(screen.title.encode("utf-8")).hexdigest()[:16]
+                path = keep / f"places-{name}.json"
+            seen["mem"] = (Places(path), Tabs())
         return seen["mem"]
 
     def place_app(frame: Frame) -> str | None:

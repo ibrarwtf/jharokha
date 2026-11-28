@@ -15,7 +15,9 @@ format = 1
 # bottom edges when the window is resized, as a left-aligned taskbar's icons do; without
 # it they stay fractions of the client area. A spot given as { slot = n } is the nth icon
 # from the left, found on the taskbar on every frame: icons keep their order but move when
-# more apps run, so a slot is what an app's taskbar icon should be.
+# more apps run, so a slot is what an app's taskbar icon should be. With --allow-input an
+# app's icon is learnt where it was seen in front and kept across runs, so a taskbar spot
+# is only a fallback for an app never seen in front.
 [calibration.session]
 size = [1200, 1200]
 

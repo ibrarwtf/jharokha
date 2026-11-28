@@ -98,6 +98,7 @@ class Screen:
         self.source = source
         self.cache = FrameCache()
         self.last: Frame | None = None  # the latest frame, for what a tool's reply was about
+        self.title: str | None = None  # its window's
 
     def window(self, window_title: str | None) -> WindowInfo:
         w = self.source.window(window_title)
@@ -123,7 +124,7 @@ class Screen:
             raise ScreenError(
                 "no_frames", f"'{w.title}' rendered black; the session may be disconnected."
             )
-        self.last = frame
+        self.last, self.title = frame, w.title
         return w, frame
 
     def settle(

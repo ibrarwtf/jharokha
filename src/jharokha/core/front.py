@@ -13,8 +13,12 @@ is sent."""
 
 from __future__ import annotations
 
+import json
+import os
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -211,13 +215,25 @@ class Places:
     is learnt only after SIGHTINGS sure readings of the same app there, SIGHTING_GAP_S
     apart, with no sure reading of another app in between; a remembered place read surely
     as another app forgets every place (icons shift together), and so does a taskbar that
-    moved or changed scale. Forgetting is the safe side: the text decides again."""
+    moved or changed scale. Forgetting is the safe side: the text decides again.
 
-    def __init__(self) -> None:
+    With path, the places are kept in that file across runs (app ids, bar positions, the
+    taskbar's layout and a time; no text). Icons may have moved while no server ran, so a
+    kept place is only where a click brings its app forward (a wrong click shows another
+    app, which the caller sees) until one sure reading there this run confirms it; a sure
+    reading that disagrees with any kept place drops them all."""
+
+    def __init__(self, path: Path | None = None) -> None:
         self._layout: tuple[str, int, bool] | None = None
         self._known: dict[int, tuple[str, int]] = {}  # bar x -> app, bar width
         # places read surely but not learnt yet: x -> app, bar width, sightings, last one's time
         self._seen: dict[int, tuple[str, int, int, float]] = {}
+        self._path = path
+        self._kept_layout: tuple[str, int, bool] | None = None
+        self._kept: dict[int, tuple[str, int]] = {}  # from an earlier run, not confirmed yet
+        self._written: dict[str, Any] | None = None
+        if path is not None:
+            self._load(path)
 
     @staticmethod
     def _key(f: Front) -> tuple[str, int, bool]:
@@ -238,17 +254,26 @@ class Places:
         return None if k is None else self._known[k][0]
 
     def where(self, f: Front | None) -> dict[str, int]:
-        """The x of each app's learnt place on f's taskbar: where a click brings that app
-        forward. Icons move when one is pinned, closed or reordered, so a place learnt this
-        run is surer than a point measured once; empty while f shows no bar to tell the
-        taskbar's scale by."""
-        if f is None or f.x is None or self._key(f) != self._layout:
+        """The x of each app's place on f's taskbar: where a click brings that app forward.
+        Icons move when one is pinned, closed or reordered, so a place learnt this run is
+        surer than a point measured once, and one kept from an earlier run is the next best;
+        empty while f shows no bar to tell the taskbar's scale by."""
+        if f is None or f.x is None:
             return {}
-        return {app: x for x, (app, _) in self._known.items()}
+        key = self._key(f)
+        out = {app: x for x, (app, _) in self._kept.items()} if key == self._kept_layout else {}
+        if key == self._layout:
+            out.update({app: x for x, (app, _) in self._known.items()})
+        return out
 
     def learn(self, f: Front | None, app: str | None, confidence: float, now: float) -> None:
         """One frame's evidence: its front, the app its text names and how surely, at now
         (seconds, monotonic)."""
+        self._learn(f, app, confidence, now)
+        if self._path is not None:
+            self._save(self._path)
+
+    def _learn(self, f: Front | None, app: str | None, confidence: float, now: float) -> None:
         if f is None or f.x is None:
             return  # without a bar the width is a dot's, which says nothing of the scale
         if self._key(f) != self._layout:
@@ -259,7 +284,21 @@ class Places:
         if k is not None:
             if self._known[k][0] == app:
                 return
-            self._known, self._seen = {}, {}
+            self._known, self._seen, self._kept = {}, {}, {}
+        if self._kept and self._key(f) == self._kept_layout:
+            k = self._at(self._kept, f.x, f.width)
+            elsewhere = any(a == app for x, (a, _) in self._kept.items() if x != k)
+            if k is not None and self._kept[k][0] == app and not elsewhere:
+                # the place held while no server ran: one sure reading confirms what two
+                # readings apart taught then
+                del self._kept[k]
+                s = self._at(self._seen, f.x, f.width)
+                if s is not None:
+                    del self._seen[s]
+                self._known[f.x] = (app, f.width)
+                return
+            if k is not None or elsewhere:
+                self._kept = {}  # icons moved meanwhile: every kept place is suspect
         k = self._at(self._seen, f.x, f.width)
         if k is None or self._seen[k][0] != app:
             if k is not None:
@@ -269,6 +308,45 @@ class Places:
             self._seen[k] = (app, f.width, self._seen[k][2] + 1, now)
         if self._seen[k][2] >= SIGHTINGS:
             self._known[k] = (app, self._seen.pop(k)[1])
+
+    def _state(self) -> dict[str, Any]:
+        """What is kept: the places learnt this run, and kept ones not contradicted for apps
+        not learnt yet; the kept ones alone while nothing is learnt (a run that never saw
+        that taskbar has nothing to replace them with)."""
+        layout, places = self._kept_layout, dict(self._kept)
+        if self._known:
+            mine = {a for a, _ in self._known.values()}
+            same = self._kept_layout == self._layout
+            places = {x: v for x, v in places.items() if same and v[0] not in mine}
+            layout = self._layout
+            places.update(self._known)
+        if not places:
+            return {"layout": None, "places": []}
+        rows = [{"app": a, "x": x, "width": w} for x, (a, w) in sorted(places.items())]
+        return {"layout": list(layout) if layout else None, "places": rows}
+
+    def _load(self, path: Path) -> None:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            side, row, wide = data["layout"]
+            kept = {int(p["x"]): (str(p["app"]), int(p["width"])) for p in data["places"]}
+        except (OSError, ValueError, TypeError, KeyError):
+            return  # none yet, or not ours to read: learnt afresh
+        self._kept_layout, self._kept = (str(side), int(row), bool(wide)), kept
+        self._written = self._state()
+
+    def _save(self, path: Path) -> None:
+        state = self._state()
+        if state == self._written:
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({**state, "saved_s": round(time.time())}), "utf-8")
+            os.replace(tmp, path)  # a reader never sees half a file
+            self._written = state
+        except OSError:
+            pass  # the places still work for this run; the next learning tries again
 
 
 class Tabs:

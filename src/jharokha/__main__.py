@@ -12,6 +12,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -118,13 +119,15 @@ def main() -> None:
     args = p.parse_args()
     source = _source()
     trace = Trace(args.trace, include_text=args.trace_text)
+    # beside the input lease (win.guard.Lease): what --allow-input may keep on disk
+    keep = Path(tempfile.gettempdir()) / "jharokha" if args.allow_input else None
     if args.cmd is None:
         from jharokha.server import build_server
 
         catalog = _catalog(args.apps)
         acts = _actions(args.apps)
         build_server(
-            source, args.allow_input, catalog, trace, acts, args.window_title, args.capture
+            source, args.allow_input, catalog, trace, acts, args.window_title, args.capture, keep
         ).run("stdio")
         return
     if args.cmd == "act" and not args.allow_input:
@@ -141,6 +144,7 @@ def main() -> None:
         _actions(args.apps),
         args.window_title,
         args.capture,
+        keep,
     )
     done, error = asyncio.run(_run(server, calls))
     for text, image in done:
