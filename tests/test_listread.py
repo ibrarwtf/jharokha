@@ -341,68 +341,73 @@ def test_month_name_dividers_and_headers():
     assert got[0].text == ""
 
 
-def test_consecutive_messages_under_one_header_split_by_gap():
-    got = messages(
-        [
-            ("Ana Alder 11/10 11:20", 540, 100),
-            ("First message", 551, 116),
-            ("still the first", 551, 132),
-            # Teams starts the next bubble a little short of two line pitches below.
-            ("Second message", 551, 162),
-            ("Third", 551, 192),
-        ]
-    )
+def test_consecutive_messages_under_one_header_split_by_bubble():
+    rows = [
+        ("Ana Alder 11/10 11:20", 540, 100),
+        ("First message", 551, 116),
+        ("still the first", 551, 132),
+        ("Second message", 551, 162),
+        ("Third", 551, 192),
+    ]
+    tinted = [
+        Bubble((545, 112, 300, 36), True),
+        Bubble((545, 158, 300, 20), True),
+        Bubble((545, 188, 300, 20), True),
+    ]
+    got = bubbled(rows, tinted)
     assert [(it.sender, it.time, it.text) for it in got] == [
         ("Ana Alder", "11/10 11:20", "First message\nstill the first"),
         ("Ana Alder", "", "Second message"),
         ("Ana Alder", "", "Third"),
     ]
     assert [it.text for it in since(got, "11/10 11:00", NOW)][1:] == ["Second message", "Third"]
+    # Without the pixels nothing tells the bubbles apart: one message under the header.
+    assert len(messages(rows)) == 1
 
 
-def test_an_empty_line_inside_a_message_keeps_it_whole():
-    # Rows 16 px apart: an empty line puts the next paragraph 32 px below, the next bubble
-    # starts at 30.
-    got = messages(
-        [
-            ("11/10 11:40", 1045, 100),
-            ("Morning all.", 683, 116),
-            ("The release notes are up,", 683, 148),
-            ("have a look before noon", 683, 164),
-            ("Ana Alder 11/10 11:45", 540, 196),
-            ("Thanks", 551, 212),
-            ("Reading them now", 551, 242),
-        ]
-    )
-    assert [(it.sender, it.time, it.text) for it in got] == [
-        ("", "11/10 11:40", "Morning all.\nThe release notes are up,\nhave a look before noon"),
+def test_an_empty_line_or_a_list_inside_a_bubble_keeps_it_whole():
+    rows = [
+        ("11/10 11:40", 1045, 100),
+        ("Morning all.", 683, 116),
+        ("The release notes are up,", 683, 148),
+        ("1. tag the build", 707, 176),
+        ("Ana Alder 11/10 11:45", 540, 208),
+        ("Thanks", 551, 224),
+        ("Reading them now", 551, 254),
+    ]
+    tinted = [
+        Bubble((675, 112, 450, 82), True),
+        Bubble((545, 220, 300, 20), True),
+        Bubble((545, 250, 300, 20), True),
+    ]
+    assert [(it.sender, it.time, it.text) for it in bubbled(rows, tinted)] == [
+        ("", "11/10 11:40", "Morning all.\nThe release notes are up,\n1. tag the build"),
         ("Ana Alder", "11/10 11:45", "Thanks"),
         ("Ana Alder", "", "Reading them now"),
     ]
 
 
-def test_an_indented_list_inside_a_message_keeps_it_whole():
-    # A list sits a little further below the row above than a line, a few characters in;
-    # the row after it starts back at the text's column. The next bubble starts at 30.
-    got = messages(
-        [
-            ("Ana Alder 11/10 11:20", 540, 100),
-            ("Steps for the release:", 551, 116),
-            ("1. tag the build", 575, 144),
-            ("2. push the image", 575, 160),
-            ("Then tell the team", 551, 188),
-            ("Another message", 551, 218),
-            ("11/10 11:40", 1045, 250),
-            ("Here is the plan", 683, 266),
-            ("Short one", 900, 296),  # a narrower bubble starts further right
-        ]
-    )
-    steps = "Steps for the release:\n1. tag the build\n2. push the image\nThen tell the team"
-    assert [(it.sender, it.text) for it in got] == [
-        ("Ana Alder", steps),
-        ("Ana Alder", "Another message"),
-        ("", "Here is the plan"),
-        ("", "Short one"),
+def test_a_word_alone_in_a_tinted_bubble_is_text():
+    rows = [("Ana Alder 11/10 11:20", 540, 100), ("ok", 551, 120), ("0", 541, 150)]
+    # The `0` is an avatar's presence dot, reaching past the bubble's side.
+    got = bubbled(rows, [Bubble((545, 114, 60, 24), True), Bubble((545, 146, 60, 24), True)])
+    assert [(it.sender, it.text) for it in got] == [("Ana Alder", "ok")]
+    assert "ok" not in messages(rows)[0].text  # an icon, without the bubble
+
+
+def test_a_bubble_the_viewport_cuts_is_a_cut_message():
+    view = (464, 110, 686, 300)
+    rows = [("Ana Alder 11/10 11:20", 540, 160), ("Morning", 551, 180), ("half of it", 683, 400)]
+    found = [
+        Bubble((675, 110, 450, 30), True, "top"),  # its rows hidden under the bar above
+        Bubble((545, 176, 300, 20), True),
+        Bubble((675, 390, 450, 20), True, "bottom"),
+    ]
+    got = items(lines_for(rows), THREAD_BOX, "messages", found, view)
+    assert [(it.text, it.own, it.cut, it.below) for it in got] == [
+        ("", True, True, False),
+        ("Morning", False, False, False),
+        ("", True, False, True),  # its row reaches past the viewport: left out
     ]
 
 
@@ -553,13 +558,15 @@ def test_merge_searches_only_the_end_of_what_was_collected():
 
 
 def test_merge_joins_the_next_message_under_a_header_scrolled_off():
-    above = messages(
-        [("Ana Alder 11/10 11:20", 532, 100), ("Hello", 551, 116), ("Second one", 551, 146)]
+    above = bubbled(
+        [("Ana Alder 11/10 11:20", 532, 100), ("Hello", 551, 116), ("Second one", 551, 146)],
+        [Bubble((545, 112, 300, 20), True), Bubble((545, 142, 300, 20), True)],
     )
     # Scrolled: Ana's header is gone, her first message cut, the second one without a sender.
-    below = messages(
+    below = bubbled(
         [("Hello", 551, 100), ("Second one", 551, 130), ("Ben Brook 11/10 11:30", 532, 162)]
-        + [("Hi all", 551, 180)]
+        + [("Hi all", 551, 180)],
+        [Bubble((545, 96, 300, 20), True), Bubble((545, 126, 300, 20), True)],
     )
     assert [(m.sender, m.text) for m in merge(above, below)] == [
         ("Ana Alder", "Hello"),
@@ -617,7 +624,6 @@ def test_rows_in_one_bubble_are_one_message_across_a_blank():
         ("still the same", 551, 156),
         ("after a blank", 551, 212),  # three and a half pitches below
     ]
-    assert len(messages(rows)) == 2
     got = bubbled(rows, [Bubble((545, 136, 300, 92), True)])
     assert plain(got) == [
         ("Ana Alder", "11/10 11:20", "first paragraph\nstill the same\nafter a blank", False)
@@ -651,15 +657,15 @@ def test_a_bubble_inside_a_bubble_stays_with_the_outer_message():
     assert got[0].refs == (0, 1, 2, 4)
 
 
-def test_your_next_bubble_ending_flush_is_no_indented_block():
-    # Right-aligned: the narrower bubble starts further right, as a list item would.
+def test_your_next_bubble_is_the_next_message():
     rows = [
         STAMP,
         ("a wide first bubble", 989, 176),
         ("it ends right there", 989, 192),
         ("a shorter one", 1031, 220),
     ]
-    assert plain(messages(rows)) == [
+    tinted = [Bubble((980, 172, 150, 36), True), Bubble((1022, 216, 108, 20), True)]
+    assert plain(bubbled(rows, tinted)) == [
         ("", "11/10 11:40", "a wide first bubble\nit ends right there", True),
         ("", "", "a shorter one", True),
     ]

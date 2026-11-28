@@ -5,31 +5,30 @@ Grouping rules, all of them:
 - Rows: lines whose centres lie inside the region, joined left to right when their vertical
   centres are within half a line height.
 - Junk: a line of two characters or fewer is an icon (OCR reads them as `o`, `9`, `0)`),
-  unless it is alone in its row, all digits, and starts where the row above starts.
-- messages (a thread): a row starting past 15% of the region's width is your own side.
-  `Name dd/mm hh:mm` at the left after a blank of most of a line (or first) starts someone
-  else's message (yours when the name is You); a bare `dd/mm hh:mm` on your side starts one
-  of yours (`1148` too, its colon lost, when it ends where your other stamps end). A
-  name-and-time row indented 16 px past the message's start (or any on your side) opens a
-  quote, which takes the rows at its indent until one starts left of it. Rows
-  before any header are a message cut at the region's top. A row switching sides starts a
-  new message, and so does a blank taller than a line between two rows of text: the next
-  message from the same sender under the same header, without a time of its own. Unless the
-  row starts two line pitches below the one above (up to two and a quarter): that blank is
-  an empty line inside the message, a paragraph; the next bubble starts a little closer.
-  Nor when the row is in or under an indented block of the message (a list, a code block),
-  up to two and a quarter pitches below: indented past the row above by up to four line
-  heights, or back at the message's text column under the block. A row the region's top
-  cuts shows its lower part only; its top is taken a line height above its bottom.
-- Bubbles (core.bubbles, from the pixels, when the reader has them) decide before the gaps
-  and pitches: rows whose centres lie in one bubble are one message, on the side the bubble
-  is on, and a row in another bubble starts the next. Rows inside a bubble that lies inside
-  a larger one (a card, a quote, a picture in a message) stay with the outer one's message.
-  A bordered (unfilled) bubble whose own rows are too few for its height is a picture: the
+  unless it is alone in its row, all digits, and starts where the row above starts, or it
+  is all a tinted bubble holds (`ok`).
+- messages (a thread): its boundaries are the bubbles (core.bubbles, from the pixels):
+  rows whose centres lie in one bubble are one message, on the side the bubble is on, and a
+  row in another bubble starts the next, the sender's next message under the same header,
+  without a time of its own. Rows inside a bubble that lies inside a larger one (a card, a
+  quote, a picture in a message) stay with the outer one's message. A row outside any
+  bubble starting past 25% of the region's width is your own side. `Name dd/mm hh:mm` at
+  the left after a blank of most of a line (or first) starts someone else's message (yours
+  when the name is You); a bare `dd/mm hh:mm` on your side starts one of yours (`1148` too,
+  its colon lost, when it ends where your other stamps end). A name-and-time row indented
+  16 px past the message's start (or any on your side) opens a quote, which takes the rows
+  at its indent until one starts left of it. Rows before any header are a message cut at
+  the region's top. A row switching sides starts a new message. Without the pixels (no
+  bubbles) only headers, stamps and sides split a thread.
+- Rows reaching past the viewport's top or bottom (the part of the region that scrolls
+  under the app's bars) are partly hidden and left out. A bubble the viewport's edge cuts is
+  a message marked `cut` (its top is hidden) or `below` (its bottom is): one with no row
+  OCR could read is still there, with empty text, for the next scroll to complete.
+- A bordered (unfilled) bubble whose own rows are too few for its height is a picture: the
   rows inside it are what OCR made of the picture and are dropped. A bubble at least three
   lines tall holding no rows is an image-only message with empty text: the bare stamp or
   header just above gives it its time, and the next pictures stacked under that stamp are
-  messages without a time of their own.
+  messages without a time of their own. A row `Edited` under a bubble is no text.
 - An event row on the others' side, a stamp followed by text after a blank (`dd/mm hh:mm
   Meeting ended 16m`, `hh:mm Call ended`, an icon read as junk in front), is an item of its
   own from SYSTEM, at that stamp.
@@ -116,14 +115,8 @@ _OWN_SIDE = 0.25
 _OWN_BUBBLE = 0.15
 _RIGHT_EDGE = 0.15  # of the region's width
 _QUOTE_INDENT = 16  # px past the message's start
-# Line heights: how far a list or code block inside a message may be indented past the row
-# above it (a bullet or number and a space, nested once): 29 to 53 px at 16 to 18 px.
-_INDENT = 4
 _ALIGN = 8  # px: rows that start this close start together
-# Line pitches from one row's top to the next across an empty line inside a message: a
-# paragraph is 2.0 to 2.1 pitches, the next bubble 1.8 to 1.95 or past 2.6.
-_PARAGRAPH = (2.0, 2.25)
-_TOUCH = 2  # px: a row starting this close below the region's top may be cut by it
+_TOUCH = 2  # px a box found along a picture's own edge may run past it
 # A clock whose colon OCR lost (`1148`): too small a mark at a stamp's size.
 _BARE_CLOCK = re.compile(rf"(?P<day>(?:{_DAYPART})\s+)?(?:[01]?\d|2[0-3])[0-5]\d", re.I)
 _TAIL_SLACK = 4  # items before a screen's worth that a merge still searches
@@ -131,6 +124,7 @@ _TAIL_SLACK = 4  # items before a screen's worth that a merge still searches
 # card or quote box adds little padding, while OCR finds a word or two in a whole picture.
 _SPARSE = 3
 _PICTURE = 3  # line heights: the shortest bubble without rows that is a picture
+_LINE = 16  # px: a line's height in a thread whose lines OCR read none of
 
 
 def _said(
@@ -172,6 +166,7 @@ class Item:
     section: str = ""
     truncated: bool = False
     cut: bool = False  # began above the region's top
+    below: bool = False  # goes on below the region's bottom
     # A message as mapped() sets it with a people map, None and empty without one: time
     # stays the screen's stamp, which since, upto and the merge go by.
     who: str | None = None
@@ -196,21 +191,33 @@ class Item:
             out["truncated"] = True
         if self.cut:
             out["cut"] = True
+        if self.below:
+            out["below"] = True
         out["box"] = self.box
         out["refs"] = [f"L{i}" for i in self.refs]
         return out
 
 
-def items(lines: list[Line], box: Box, kind: str, bubbles: Sequence[Bubble] = ()) -> list[Item]:
+def items(
+    lines: list[Line],
+    box: Box,
+    kind: str,
+    bubbles: Sequence[Bubble] = (),
+    view: Box | None = None,
+) -> list[Item]:
     """The items in the region box: kind is messages (a chat thread), entries (a chat list or
     any list) or mails (an inbox). bubbles: the thread's bubbles from the pixels
-    (core.bubbles), for messages. See the module docstring for how lines become items."""
+    (core.bubbles), for messages; view: the part of box its messages scroll in
+    (core.bubbles.viewport), box itself when not given. See the module docstring for how
+    lines become items."""
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {', '.join(KINDS)}, not {kind!r}")
-    rows = _rows(lines, box, clipped=kind == "messages")
-    if kind == "messages":
-        return _messages(rows, box, bubbles) if rows else []
-    return _listed(rows, box, kind) if rows else []
+    if kind != "messages":
+        rows = _rows(lines, box)
+        return _listed(rows, box, kind) if rows else []
+    tinted = [b.box for b in bubbles if b.filled]
+    rows = _rows(lines, box, view or box, tinted)
+    return _messages(rows, box, bubbles) if rows or bubbles else []
 
 
 @dataclass
@@ -237,18 +244,22 @@ _CLOCKISH = re.compile(r"(?<!\S)[\dOoIl|gq]{1,2}:[\dOoIl|gq]{2}(?!\S)")
 _CLOCK_FOLD = str.maketrans("OoIl|gq", "0011199")
 
 
-def _rows(lines: list[Line], box: Box, clipped: bool = False) -> list[_Row]:
-    """clipped: the region is a viewport that scrolls under the app's own bars, so a line
+def _rows(
+    lines: list[Line], box: Box, clip: Box | None = None, tinted: Sequence[Box] = ()
+) -> list[_Row]:
+    """clip: the viewport the region's lines scroll in under the app's own bars: a line
     reaching past its top or bottom is partly hidden and reads as garbage (`men we neea 10`);
-    the next scroll shows it whole."""
+    the next scroll shows it whole. tinted: bubbles a line alone in is text however short
+    (`ok`), where elsewhere it would be an icon."""
     x0, y0, w, h = box
+    cy0, cy1 = (clip[1], clip[1] + clip[3]) if clip else (y0, y0 + h)
     inside = sorted(
         (
             (i, ln)
             for i, ln in enumerate(lines)
             if x0 <= ln.box[0] + ln.box[2] / 2 < x0 + w
             and y0 <= ln.box[1] + ln.box[3] / 2 < y0 + h
-            and not (clipped and (ln.box[1] < y0 or ln.box[1] + ln.box[3] > y0 + h))
+            and not (clip and (ln.box[1] < cy0 or ln.box[1] + ln.box[3] > cy1))
         ),
         key=lambda p: p[1].box[1],
     )
@@ -270,9 +281,31 @@ def _rows(lines: list[Line], box: Box, clipped: bool = False) -> list[_Row]:
             aligned = bool(out) and abs(ln.box[0] - out[-1].box[0]) <= _ALIGN
             if aligned and clean(ln.text).strip().isdigit():
                 keep = parts
+        if not keep and _alone(parts, inside, tinted):
+            keep = parts
         if keep:
             out.append(_Row(keep))
     return out
+
+
+def _alone(
+    parts: list[tuple[int, Line]], lines: list[tuple[int, Line]], tinted: Sequence[Box]
+) -> bool:
+    """Whether parts lie wholly inside a tinted bubble no other line is in: a message of a
+    word or two. An avatar's presence dot read as `0` reaches past the bubble's side."""
+    mine = {i for i, _ in parts}
+    for b in tinted:
+        if all(_inside_box(ln.box, b) for _, ln in parts) and not any(
+            i not in mine and _holds(b, ln.box) for i, ln in lines
+        ):
+            return True
+    return False
+
+
+def _inside_box(a: Box, b: Box) -> bool:
+    return (
+        b[0] <= a[0] and b[1] <= a[1] and a[0] + a[2] <= b[0] + b[2] and a[1] + a[3] <= b[1] + b[3]
+    )
 
 
 def _median_height(rows: list[_Row]) -> int:
@@ -291,6 +324,7 @@ class _Draft:
     own: bool
     x: int
     cut: bool = False
+    below: bool = False
     sender: str = ""
     time: str = ""
     rows: list[_Row] = field(default_factory=list)
@@ -301,7 +335,6 @@ class _Draft:
     quoting: bool = False
     truncated: bool = False
     you: bool = False  # a header named You on the other side
-    text_x: int = 0  # where its first row of text starts
     bubble: int | None = None  # the bubble its rows are in
     pictures: list[Box] = field(default_factory=list)  # its own, without text
 
@@ -321,38 +354,13 @@ class _Draft:
             quote=quote,
             truncated=self.truncated,
             cut=self.cut,
+            below=self.below,
         )
 
 
 def _dated(when: str, day: str) -> str:
     """when with the day of the divider above it, unless it has a day of its own."""
     return f"{day} {when}" if day and re.fullmatch(_CLOCK, when) else when
-
-
-def _pitch(rows: list[_Row], h: int) -> int:
-    """The step from one row's top to the next inside a paragraph: the median of the steps
-    across blanks under most of a line; 0 without any."""
-    steps = sorted(
-        b.box[1] - a.box[1]
-        for a, b in zip(rows, rows[1:], strict=False)
-        if 0 <= b.box[1] - (a.box[1] + a.box[3]) < 0.8 * h
-    )
-    return steps[len(steps) // 2] if steps else 0
-
-
-def _block(x: int, x_above: int, start: int, h: int, flush: bool = False) -> bool:
-    """Whether a row at x, under a row at x_above in a message whose text starts at start,
-    is in or after an indented block of it (a list, a code block) rather than the next
-    bubble: indented past the row above by a few characters, or back at the message's start
-    under the block. A narrower bubble below may start any distance to the right. flush:
-    the row is on your side and ends where the row above ends: your bubbles are aligned
-    right, a narrower one starting further right, while a list in one bubble does not end
-    flush with the row above."""
-    if flush:
-        return False
-    indented = _QUOTE_INDENT <= x - x_above <= _INDENT * h
-    back = abs(x - start) <= _ALIGN and x_above >= start + _QUOTE_INDENT
-    return indented or back
 
 
 def _right(r: _Row) -> int:
@@ -395,7 +403,7 @@ def _bubbled(
     holders = [[i for i, b in enumerate(boxes) if _holds(b, r.box)] for r in rows]
     innermost = [min(hs, key=lambda i: boxes[i][2] * boxes[i][3]) if hs else None for hs in holders]
     pictures = set()
-    for i, (b, filled) in enumerate(bubbles):
+    for i, (b, filled, _) in enumerate(bubbles):
         if filled:
             continue
         own = sum(k == i for k in innermost)
@@ -405,11 +413,15 @@ def _bubbled(
         free = b[3] - sum(
             c[3] for c in inside if 3 * c[2] >= 2 * b[2] and not any(_within(c, o) for o in inside)
         )
-        if own * _SPARSE * h < free:
+        # A card's shadow bounds a second box a few pixels out: the room between the two
+        # is too little for any picture.
+        if _PICTURE * h <= free and own * _SPARSE * h < free:
             pictures.add(i)
     keep = [k for k, hs in enumerate(holders) if not pictures.intersection(hs)]
     where = [next((i for i in outer if i in holders[k]), None) for k in keep]
-    empty = [i for i in outer if i not in where and boxes[i][3] >= _PICTURE * h]
+    # A bubble the viewport cuts shows too little of its rows for OCR to read: it is
+    # still a message, cut.
+    empty = [i for i in outer if i not in where and (boxes[i][3] >= _PICTURE * h or bubbles[i].cut)]
     return [rows[k] for k in keep], where, empty
 
 
@@ -417,7 +429,7 @@ def _messages(rows: list[_Row], box: Box, bubbles: Sequence[Bubble] = ()) -> lis
     side = box[0] + _OWN_SIDE * box[2]
     bubble_side = box[0] + _OWN_BUBBLE * box[2]
     middle = box[0] + box[2] / 2
-    h = _median_height(rows)
+    h = _median_height(rows) if rows else _LINE
     where: list[int | None] = [None] * len(rows)
     empty: list[int] = []
     if bubbles:
@@ -425,13 +437,10 @@ def _messages(rows: list[_Row], box: Box, bubbles: Sequence[Bubble] = ()) -> lis
         if not rows and not empty:
             return []
         h = _median_height(rows) if rows else h
-    pitch = _pitch(rows, h)
     drafts: list[_Draft] = []
     cur: _Draft | None = None
     above: int | None = None
-    top: int | None = None
     day = ""
-    left = right = 0  # where the row above starts and ends
     stamps = _stamp_edges(rows, side)
     stream: list[tuple[_Row | None, int | None]] = [*zip(rows, where, strict=True)]
     stream += [(None, i) for i in empty]
@@ -441,7 +450,7 @@ def _messages(rows: list[_Row], box: Box, bubbles: Sequence[Bubble] = ()) -> lis
             assert bub is not None
             pic = bubbles[bub].box
             own = pic[0] > bubble_side
-            above, top, left, right = pic[1] + pic[3], pic[1], pic[0], pic[0] + pic[2]
+            above = pic[1] + pic[3]
             if not (
                 cur is not None
                 and cur.own == own
@@ -460,14 +469,10 @@ def _messages(rows: list[_Row], box: Box, bubbles: Sequence[Bubble] = ()) -> lis
             cur.bubble = bub
             continue
         x, t = r.box[0], _EDITED.sub("", r.text)
+        if not t or t.casefold() == "edited":
+            continue  # the mark under a bubble whose message was changed
         gap = r.box[1] - above if above is not None else None
-        step = r.box[1] - top if top is not None else None
-        above, top, left, x_above = r.box[1] + r.box[3], r.box[1], x, left
-        right_above, right = right, _right(r)
-        if r.box[1] - box[1] <= _TOUCH and r.box[3] < h:
-            # Cut by the region's top, the row shows its lower part: it starts a line above
-            # its bottom.
-            top = above - h
+        above = r.box[1] + r.box[3]
         # In the bubble the message above is in: part of that message, whatever the gap.
         held = bub is not None and cur is not None and cur.bubble == bub
         if (
@@ -538,38 +543,23 @@ def _messages(rows: list[_Row], box: Box, bubbles: Sequence[Bubble] = ()) -> lis
         elif cur is None or own != cur.own:
             cur = _Draft(own=own, x=x, cut=not drafts)
             drafts.append(cur)
-        elif (bub is not None and cur.bubble is not None and (cur.text or cur.pictures)) or (
-            cur.text
-            and not cur.quoting
-            and gap is not None
-            and gap > h
-            and not (
-                step
-                and pitch
-                and step <= _PARAGRAPH[1] * pitch
-                and (
-                    step >= _PARAGRAPH[0] * pitch
-                    or _block(x, x_above, cur.text_x, h, own and abs(right - right_above) <= _ALIGN)
-                )
-            )
-        ):
-            # The sender's next message under the same header.
-            nxt = _Draft(own=cur.own, x=cur.x, sender=cur.sender, you=cur.you)
-            cur = nxt
+        elif bub is not None and cur.bubble is not None and (cur.text or cur.pictures):
+            # The sender's next message under the same header: a bubble of its own.
+            cur = _Draft(own=cur.own, x=cur.x, sender=cur.sender, you=cur.you)
             drafts.append(cur)
         assert cur is not None
         if not own and not cur.text and cur.sender and x < cur.x - _ALIGN:
             # The sender's avatar sits left of the header's column, beside the first row:
             # its initials, or what OCR makes of a photo, are no part of the text.
             t = _AVATAR_TOKEN.sub("", t)
-            words = [w for _, ln in r.parts for w in ln.words]
-            left = words[1].box[0] if len(words) > 1 else cur.x
-        if not cur.text:
-            cur.text_x = left
         cur.quoting = False
         cur.text.append(t)
         cur.rows.append(r)
         cur.bubble = bub if bub is not None else cur.bubble
+    for d in drafts:
+        edge = bubbles[d.bubble].cut if d.bubble is not None else ""
+        d.cut |= edge in ("top", "both") and not (d.sender or d.time)
+        d.below |= edge in ("bottom", "both")
     return [d.item() for d in drafts]
 
 

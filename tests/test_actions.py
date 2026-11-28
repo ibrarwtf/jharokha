@@ -18,7 +18,7 @@ from jharokha.core.guard import Policy
 from jharokha.core.locate import Hit, Miss, RegionInfo, inside, locate, locator, unwrapped
 from jharokha.core.models import Box, Line
 
-from .conftest import lines_for
+from .conftest import lines_for, render
 
 SCREEN: Box = (0, 0, 640, 400)
 
@@ -1281,13 +1281,16 @@ def test_a_collect_maps_the_merged_messages_by_the_people_map():
         ],
     ]
 
+    # Each message in a bubble of its own.
+    tints = [[(4, 42, 200, 20), (4, 86, 200, 20)], [(4, 26, 200, 20), (4, 86, 200, 20)]]
+
     class Down(Scripted):
         def read(self) -> Snapshot:
             n = len([i for i in self.inputs if i.startswith("scroll")])
             info = {"chat.thread": RegionInfo("list", "messages")}
             return Snapshot(
                 n, (640, 400), lines_for(reads[n]), "chat", "main", None,
-                {"chat.thread": SCREEN}, info=info,
+                {"chat.thread": SCREEN}, info=info, frame=render(reads[n], tints=tints[n]),
             )  # fmt: skip
 
     r = Runner(Down({}, "chat"), people=PEOPLE).run(a, {})

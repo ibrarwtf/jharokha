@@ -8,6 +8,7 @@ from datetime import datetime
 import pytest
 
 from jharokha.core import listread, people
+from jharokha.core.bubbles import Bubble
 from jharokha.core.models import Line
 
 TABLE = {
@@ -127,7 +128,8 @@ def test_records_carry_who_day_and_time_and_inherit_under_one_header(pm: people.
             (470, 220, "mine"),
         ]
     )
-    items = listread.items(lines, BOX, "messages")
+    tinted = [Bubble((125, 96, 300, 20), True), Bubble((125, 146, 300, 20), True)]
+    items = listread.items(lines, BOX, "messages", tinted)
     recs = listread.records(items, pm, datetime(2030, 10, 22, 12, 0))
     assert [r["who"] for r in recs] == ["ana", "ana", "me"]
     assert [r["day"] for r in recs] == ["2030-10-21"] * 3
