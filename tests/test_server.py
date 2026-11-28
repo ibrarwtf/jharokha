@@ -1192,3 +1192,34 @@ async def test_input_without_expect_needs_a_look_since_the_server_started(source
         await c.call_tool("jharokha_screenshot", {})  # any reply about the screen is a look
         r = await c.call_tool("jharokha_act", {"op": "press", "keys": "esc", "show": "none"})
         assert not r.is_error
+
+
+async def test_a_raw_click_on_a_label_that_submits_needs_allow_as_a_job_does(source):
+    source.items = [
+        ("https://queue.example.net/requests", 80, 20),
+        ("Open requests", 20, 120),
+        ("Save changes", 40, 200),
+        ("How saving works: you save a request when you are done with it", 40, 260),
+    ]
+    async with Client(build_server(source, allow_input=True)) as c:
+        await c.call_tool("jharokha_status", {})
+        sent = len(source.items)
+        r = await c.call_tool("jharokha_act", {"op": "click", "target": "Save changes"})
+        assert r.is_error and text(r).startswith("irreversible:") and "Save changes" in text(r)
+        assert len(source.items) == sent  # nothing was clicked
+        # a sentence that mentions saving is no button
+        r = await c.call_tool(
+            "jharokha_act", {"op": "click", "target": "How saving works", "show": "none"}
+        )
+        assert not r.is_error
+        r = await c.call_tool(
+            "jharokha_act",
+            {
+                "op": "click",
+                "target": "Save changes",
+                "allow": "irreversible",
+                "expect": "browser",
+                "show": "none",
+            },
+        )
+        assert not r.is_error and text(r).startswith("op=click")

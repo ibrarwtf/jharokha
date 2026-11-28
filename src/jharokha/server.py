@@ -1288,6 +1288,34 @@ def build_server(
         except guard.Irreversible as e:
             raise ScreenError(*guard.refusal(e)) from None
 
+    def label_at(title: str | None, frame: Frame, point: Point, allow: str | None) -> None:
+        """A click on a label the app's policy calls irreversible (Save, Delete, Send) is
+        refused unless the call allows it, as a job's click is: the raw click must not be
+        the looser way round."""
+        if allow == guard.ALLOW_IRREVERSIBLE:
+            return
+        _, lines, at = whole(title, frame)
+        a = session.catalog.apps.get(place_app(frame) or at.ident.app or "")
+        if a is None or not a.input_policy.irreversible_labels:
+            return
+        x, y = point
+        shown = next(
+            (
+                " ".join(ln.text.split())
+                for ln in lines
+                if ln.box[0] <= x < ln.box[0] + ln.box[2] and ln.box[1] <= y < ln.box[1] + ln.box[3]
+            ),
+            "",
+        )
+        word = a.input_policy.irreversible_label(shown)
+        if word:
+            raise ScreenError(
+                "irreversible",
+                f"the click would press '{shown}' ({word!r} submits or deletes in {a.id}); "
+                "nothing was clicked. Only if the user asked for exactly this, call again "
+                "with allow='irreversible' and expect",
+            )
+
     def send_text(w: WindowInfo, steps: list[guard.Step], point: Point | None) -> None:
         for i, (kind, s) in enumerate(steps):
             try:
@@ -1486,6 +1514,8 @@ def build_server(
             with tracing("click", w.title, **fields) as rec:
                 front(window_title, None if taskbar else expect, rec, False, look)
                 sent_on = screen.last or frame
+                if not taskbar:
+                    label_at(window_title, sent_on, point, allow)
                 screen.source.click(w, point[0], point[1], button, double)
         elif op == "scroll":
             assert point is not None
