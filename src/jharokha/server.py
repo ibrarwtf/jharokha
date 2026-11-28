@@ -329,6 +329,7 @@ def build_server(
 
     if allow_input:  # only input asks the memories, so only then are they kept
         session.identified = identified
+        session.placed = lambda frame: memory()[0].where(front_of(frame))
 
     def looked(fn: Callable[..., Any]) -> Callable[..., Any]:
         """fn noting the front of the last frame it read: what its reply was about. A

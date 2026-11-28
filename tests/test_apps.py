@@ -287,6 +287,12 @@ def test_a_spot_as_a_slot_is_the_nth_taskbar_icon_wherever_it_moved():
     assert "session.taskbar.teams" not in s.spots(Where(_taskbar(wide[:2]), None, [], []), None)  # type: ignore[arg-type]
     with pytest.raises(apps.AppError, match="slot = n"):
         apps.parse("format = 1\n[calibration.session]\nspots = { 'a' = { slot = 0 } }\n")
+    # a place learnt for an app this run replaces its measured spot, and gives one to an
+    # app that has none
+    s.placed = lambda _f: {"teams": 480, "outlook": 535}
+    spots = s.spots(Where(_taskbar(wide), None, [], []), None)  # type: ignore[arg-type]
+    assert spots["session.taskbar.teams"][0] == 480
+    assert spots["session.taskbar.outlook"] == (535, spots["session.taskbar.teams"][1])
 
 
 OUTLOOK_PANES = [(0, 0, W, 59), (0, 59, 60, 1062), (60, 103, 1068, 56)]

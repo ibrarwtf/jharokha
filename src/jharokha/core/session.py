@@ -108,6 +108,9 @@ class Session:
         self.last: Where | None = None  # the frame identified last, so a call does it once
         # Told of every frame identified: the server learns taskbar places from them.
         self.identified: Callable[[Frame, Identity], None] | None = None
+        # The x of each app's taskbar icon as learnt this run (core.front.Places.where): it
+        # replaces the app's measured `taskbar.<app>` spot, which goes stale when icons move.
+        self.placed: Callable[[Frame], dict[str, int]] | None = None
         # A grid calibrated from the pixels, per app, view, region, window size and box, kept
         # once it was measured on three rows of text or more; and the last read of each, so
         # only rows whose pixels changed are read again.
@@ -226,14 +229,19 @@ class Session:
             k: spot_px(p, f.width, f.height)
             for k, p in cat.spots_for(app, f.width, f.height, found).items()
         }
-        if cat.slots and (bar := cat.session_box(TASKBAR, at.panes, f.width, f.height, found)):
+        placed = self.placed(f) if self.placed is not None else {}
+        if (cat.slots or placed) and (
+            bar := cat.session_box(TASKBAR, at.panes, f.width, f.height, found)
+        ):
             from jharokha.core.elements import taskbar_icons  # numpy: the server starts without it
 
-            icons = taskbar_icons(f, bar[0])
+            icons = taskbar_icons(f, bar[0]) if cat.slots else []
             for k, n in cat.slots.items():
                 if n <= len(icons):
                     x, y, w, h = icons[n - 1]
                     out[k] = (x + w // 2, y + h // 2)
+            for name, x in placed.items():
+                out[f"{TASKBAR}.{name}"] = (x, bar[0][1] + bar[0][3] // 2)
         if found is not None:
             # A taskbar spot off the bar found on screen would click into an app: none.
             x0, y0, bw, bh = found.box

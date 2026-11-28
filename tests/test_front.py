@@ -178,6 +178,9 @@ def test_a_taskbar_place_is_learnt_from_two_sure_readings_apart():
     assert p.app(bar(300)) is None  # nor twice within moments
     p.learn(bar(302), "teams", 0.9, 12.0)
     assert p.app(bar(306)) == "teams" and p.app(bar(355)) is None
+    # a learnt place is where a click brings the app forward, whichever app is in front
+    assert p.where(bar(200)) == {"teams": 300}
+    assert p.where(bar(None)) == {} and p.where(bar(200, width=12)) == {}
     # unsure, generic and lock-screen readings teach nothing and forget nothing
     for app, conf in (("browser", 0.5), ("generic", 0.9), (None, 1.0)):
         p.learn(bar(300), app, conf, 30.0)

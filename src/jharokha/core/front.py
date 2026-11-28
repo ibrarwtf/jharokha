@@ -237,6 +237,15 @@ class Places:
         k = self._at(self._known, f.x, f.width)
         return None if k is None else self._known[k][0]
 
+    def where(self, f: Front | None) -> dict[str, int]:
+        """The x of each app's learnt place on f's taskbar: where a click brings that app
+        forward. Icons move when one is pinned, closed or reordered, so a place learnt this
+        run is surer than a point measured once; empty while f shows no bar to tell the
+        taskbar's scale by."""
+        if f is None or f.x is None or self._key(f) != self._layout:
+            return {}
+        return {app: x for x, (app, _) in self._known.items()}
+
     def learn(self, f: Front | None, app: str | None, confidence: float, now: float) -> None:
         """One frame's evidence: its front, the app its text names and how surely, at now
         (seconds, monotonic)."""
