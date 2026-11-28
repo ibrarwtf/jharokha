@@ -93,12 +93,27 @@ UNDO = (
 _STATE = re.compile(
     rf"^\s*{MARK}(\d+)\s+(\d{{4}}-\d\d-\d\d)\s+(\d\d:\d\d:\d\d)\s+(True|False)\s+(-?\d+)(?:\s+(\S.*?))?\s*$"
 )
-# Before the glyphs are learned, Windows OCR reads a state row with digits as lookalikes
-# and spaces dropped: enough of its shape to know the tab is prepared.
-_STATE_LOOSE = re.compile(r"^\s*[I1l|]?A[0-9OIl|!]+\s*[0-9OIl]{4}-[0-9OIl]{2}-[0-9OIl]{2}")
+
+
+def _loose(mark: str) -> str:
+    """The marker as OCR reads it before the glyphs are learned: either case, an I as 1, l
+    or |, and the first letter, when thin, dropped."""
+    look = [re.escape(c.lower() + c.upper() + ("1l|" if c.upper() == "I" else "")) for c in mark]
+    return "".join(f"[{c}]" + ("?" if i == 0 else "") for i, c in enumerate(look))
+
+
+# Before the glyphs are learned, OCR reads a state row with digits as lookalikes and spaces
+# dropped: enough of its shape to know the tab is prepared.
+_STATE_LOOSE = re.compile(
+    rf"^\s*{_loose(MARK)}[0-9OIl|!]+\s*[0-9OIl]{{4}}-[0-9OIl]{{2}}-[0-9OIl]{{2}}"
+)
 # The row under a state row is the input row by construction; its `>` alone in a cell the
-# glyphs do not know yet goes to the engine, which often reads it as `v`.
-_INPUT = re.compile(r"^[>v]\s?(.*)$")
+# glyphs do not know yet goes to the engine, which reads it as `v` or `≥`.
+_INPUT = re.compile(r"^[>v≥]\s?(.*)$")
+# The caret, alone on an empty input row: a cell no glyph names, or, before the glyphs are
+# learned, the engine's 1, l, | or I for a bar.
+_CARET_CELLS = f"1l|I_{UNREADABLE}"
+_CARET = re.compile(rf"^\s*[{_CARET_CELLS}]?\s*$")
 # An empty line is its number alone: the reader trims the space after it.
 _NUMBERED = re.compile(r"^\s{0,3}(\d+)(?: (.*))?$")
 
@@ -155,6 +170,10 @@ def typed(rows: list[str], p: Prompt) -> str | None:
     m = _INPUT.match(rows[p.row + 1])
     if not m:
         return None
+    if _CARET.match(m[1]):
+        # An input wraps only once it fills its row: what shows under an empty one is drawn
+        # over the pane (a notification) or printed by a process left in the background.
+        return ""
     rest = rows[p.row + 2 :]
     stop = next((i for i, r in enumerate(rest) if _STATE.match(r) or _STATE_LOOSE.match(r)), None)
     return m[1] + "".join(rest[:stop])
@@ -185,7 +204,7 @@ def not_a_shell(rows: list[str]) -> str | None:
     return None
 
 
-_PROMPT_END = re.compile(r"(^\s*[>v]\s*$|>\s*$)")
+_PROMPT_END = re.compile(rf"(^\s*[>v≥]|>)\s*[{_CARET_CELLS}]?\s*$")
 
 
 def at_prompt(rows: list[str]) -> bool:

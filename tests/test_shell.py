@@ -49,9 +49,10 @@ def test_a_state_row_joined_to_a_full_output_line_is_split_off():
 
 def test_a_prepared_tab_is_told_from_an_ocr_read_too():
     assert sh.prepared([state(1), ">"])
-    assert sh.prepared(
-        ["lA1 2O26-1O-28 18:17:42 True O ..\\x"]
-    )  # OCR before the glyphs are learned
+    # OCR before the glyphs are learned: the marker in either case, its first letter lost
+    assert sh.prepared(["Jk111 2O26-1O-28 18:17:42 True O ..\\x"])
+    assert sh.prepared(["K1 2O26-1O-28 18:17:42 True O ..\\x"])
+    assert not sh.prepared(["JX1 2026-10-28 18:17:42 True 0 ..\\x"])
     assert not sh.prepared(["PS C:\\Users\\X>", "Dockerfile"])
     assert not sh.prepared([])
 
@@ -62,9 +63,23 @@ def test_idle_is_the_empty_prompt_at_the_bottom():
     assert sh.idle([state(1), "v"]) is not None  # `>` read by the engine, glyphs unknown
     assert sh.idle([state(1), "v gc x"]) is None
     assert sh.idle([state(1), "> gc Dockerfile"]) is None  # text typed
-    assert sh.idle([state(1), "> ", "output of a running command"]) is None
     assert sh.idle(["   1 out", state(2)]) is None  # input row not on screen yet
     assert sh.idle(["PS C:\\>"]) is None
+
+
+def test_an_empty_prompt_mid_pane_is_idle_whatever_is_drawn_under_it():
+    # A notification over the pane's lower part reads as rows under the input row; an
+    # input wraps only once it fills its row, so they are no part of it.
+    toast = ["Ana Alder, +2", "Ben Brook: the report", "Send a quick reply"]
+    assert sh.idle(["   7 ## Prices", state(9), "> ", *toast]) is not None
+    assert sh.typed([state(9), "> ", *toast], sh.prompts([state(9)])[0]) == ""
+    # the caret alone on the input row, as the engine reads it before the glyphs are known
+    for caret in ("1", "|", "\ufffd"):
+        assert sh.idle([state(9), f"> {caret}"]) is not None, caret
+        assert sh.idle([state(9), f"\u2265 {caret}"]) is not None, caret
+    assert sh.idle([state(9), "> 12"]) is None
+    # text typed in the input still makes it busy
+    assert sh.idle([state(9), "> gc x", "y"]) is None
 
 
 def test_typed_joins_the_input_rows_wraps():
@@ -194,6 +209,7 @@ def test_typed_stops_at_the_next_state_row():
 def test_a_prompt_waiting_at_the_bottom():
     assert sh.at_prompt(["PS C:\\Users\\X>", ""]) and sh.at_prompt([state(1), "> "])
     assert sh.at_prompt([state(1), "v"])
+    assert sh.at_prompt(["Jk1 2O26-1O-28 18:17:42 True O ..\\x", "≥ 1"])  # caret read as 1
     assert not sh.at_prompt(["   collected 12 items", "tests/test_x.py ....."])
     assert not sh.at_prompt([])
 
