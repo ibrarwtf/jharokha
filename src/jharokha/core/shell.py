@@ -46,11 +46,14 @@ _PROMPT_FN = (
     f"{{$d='..'+$d.Substring($d.Length-{DIR_WIDTH - 2})}}; "
     f"\"{MARK}$global:{VAR}n $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $ok $c $d`n> \" }}"
 )
-# `jk` numbers the lines piped into it from base+1 and, unless paging, keeps them in VAR.
+# `jk` numbers the lines piped into it from base+1 and, unless paging, keeps them in VAR. A
+# string of several lines (a command ending in Out-String) passes Out-String -Stream whole:
+# it is split, else only its first line is numbered and the rest reads as no output at all.
 _FILTER_FN = (
     "function jk { param($b=0, [switch]$p) begin { $n=$b; "
     f"if(-not $p){{ $global:{VAR}=[Collections.Generic.List[string]]::new() }} }} "
-    f"process {{ $n++; if(-not $p){{ $global:{VAR}.Add($_) }}; '{{0,4}} {{1}}' -f $n,$_ }} }}"
+    "process { foreach($l in (\"$_\" -replace '\\r?\\n$' -split '\\r?\\n')) { $n++; "
+    f"if(-not $p){{ $global:{VAR}.Add($l) }}; '{{0,4}} {{1}}' -f $n,$l }} }} }}"
 )
 _COLOURS = ";".join(
     f"{k}='White'"
@@ -439,8 +442,10 @@ def looks_like(a: str, b: str) -> bool:
     # A cell no glyph names is no typed character (every printable one is learned): the
     # scrollbar's thumb beside a row that reaches the edge, or the cursor: a sent line
     # read as `| w <?>here` would otherwise be refused. Each stands for one character or none.
+    # A line that wraps leaves one at the end of every full row, after a blank cell, beside
+    # the scrollbar: those come on top of the few allowed anywhere.
     holes = fa.count(UNREADABLE)
-    if not 0 < holes <= MAX_HOLES:
+    if not 0 < holes <= MAX_HOLES + a.count(f" {UNREADABLE}"):
         return False
     pattern = ".?".join(re.escape(part) for part in fa.split(UNREADABLE))
     return re.fullmatch(pattern, fb, re.DOTALL) is not None

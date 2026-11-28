@@ -21,6 +21,8 @@ def test_setup_is_one_ascii_line_that_ends_with_the_alphabet():
     assert "PredictionSource None" in sh.SETUP and "OutputRendering='PlainText'" in sh.SETUP
     assert "TERM" not in sh.SETUP  # git's pager says the terminal is not functional under TERM=dumb
     assert "core.pager=" in sh.SETUP
+    # a string of several lines (a command ending in Out-String) is numbered line by line
+    assert "-split '\\r?\\n'" in sh.SETUP
     assert "function prompt" in sh.UNDO and "\n" not in sh.UNDO
 
 
@@ -202,6 +204,13 @@ def test_looks_like_is_exact_for_the_glyph_reader_and_loose_for_ocr():
     assert sh.looks_like(f"cls; . {{ gc Docker{u}ile }} 2>&1 | Out-String -Stream | jk", line)
     assert not sh.looks_like(f"cls; . {{ gc Docker{u}e }} 2>&1 | Out-String -Stream | jk", line)
     assert not sh.looks_like(u * 3 + line, line)
+    # a line over four rows: a hole after a blank cell at the end of each full row
+    long = (
+        "cls; . { Select-String -Path a\\b\\c.json -Pattern 'x|y' | Select-Object -First 30 } | jk"
+    )
+    shown = f"{long[:20]} {u}{long[20:40]} {u}{long[40:60]} {u}{long[60:]}{u}"
+    assert sh.looks_like(shown, long)
+    assert not sh.looks_like(shown.replace("First 30", "First 31"), long)
 
 
 def test_typed_stops_at_the_next_state_row():
