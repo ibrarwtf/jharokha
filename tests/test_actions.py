@@ -333,6 +333,19 @@ def test_typed_text_must_show_in_its_field_before_the_key_that_submits_it():
     assert Runner(ex).run(a, {"url": long}).ok and ex.inputs[-1] == "press enter"
 
 
+def test_focus_takes_the_app_the_taskbar_place_names_over_what_the_text_reads_as():
+    """A click on the icon of the app in front minimises it: a terminal whose output reads
+    as a web page, or a browser's empty new tab, is still the app its taskbar place says."""
+
+    class Placed(Scripted):
+        def read(self) -> Snapshot:
+            return replace(super().read(), app="generic", known="chat")
+
+    a = one('[[action.chat.a.step]]\ndo = "focus"\nswitch = true')
+    ex = Placed({"generic": []}, "generic", spots={"taskbar.chat": (5, 5)})
+    assert Runner(ex).run(a, {}).ok and ex.inputs == []
+
+
 def test_a_newline_that_is_enter_makes_typing_send():
     a = one(
         'newline = "enter"\nargs.text = { type = "text" }\n'

@@ -937,9 +937,11 @@ class Runner:
         snap = self._look(fast=True)
         if snap.locked:
             raise _Refuse("locked", "the session is locked; nothing was sent")
-        switched = snap.app != app and app != guard.ANY
+        # The taskbar place in front, once learnt, says which app it is; its text can read
+        # as another app (a terminal printing a web page) or as none (an empty new tab).
+        switched = _front(snap) != app and app != guard.ANY
         choice: Line | None = None  # the window picked by its title
-        if switched and (full := self._look()).app == app:
+        if switched and _front(full := self._look()) == app:
             # A click on the icon of the app in front minimises it: a glance that missed
             # the app is not enough to click.
             snap, switched = full, False
@@ -964,10 +966,10 @@ class Runner:
                 self.ex.settle()
                 self.ex.wait(PICKER_FADE_S)  # a picker fades in after the click
                 after = self._look(fast=True)
-                if after.app == app or (titles := picked(before, after, hit.center)):
+                if _front(after) == app or (titles := picked(before, after, hit.center)):
                     break
                 before = after
-            if after.app != app and titles:
+            if _front(after) != app and titles:
                 choice = next((t for t in titles if want and _titled(t.text, want)), None)
                 # A window named so is the one meant; else the name may be one of a
                 # terminal's tabs, looked for in whichever window opens.
@@ -2651,6 +2653,12 @@ def _why_not_shown(seen: str, line: str) -> str:
     )
 
 
+def _front(snap: Snapshot) -> str | None:
+    """The app in front: the one learnt at the taskbar place in front, else the one the
+    screen's text reads as."""
+    return snap.known or snap.app
+
+
 def _on(snap: Snapshot) -> str:
     if snap.locked:
         return "the session is locked"
@@ -2668,7 +2676,7 @@ def _holds(
     info: Mapping[str, RegionInfo] | None = None,
     people: People | None = None,
 ) -> tuple[bool, str]:
-    if "app" in cond and snap.app != cond["app"]:
+    if "app" in cond and _front(snap) != cond["app"]:
         return False, _on(snap)
     if "view" in cond and snap.view != cond["view"]:
         return False, _on(snap)
