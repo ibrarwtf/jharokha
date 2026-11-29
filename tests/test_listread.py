@@ -3,7 +3,7 @@ from datetime import datetime
 import pytest
 
 from jharokha.core.bubbles import Bubble
-from jharokha.core.listread import Item, items, merge, parse_when, since
+from jharokha.core.listread import SYSTEM, Item, Quote, items, merge, parse_when, since
 from jharokha.core.models import Line
 from jharokha.core.readers import format_items
 
@@ -566,7 +566,11 @@ def test_merge_joins_the_next_message_under_a_header_scrolled_off():
     below = bubbled(
         [("Hello", 551, 100), ("Second one", 551, 130), ("Ben Brook 11/10 11:30", 532, 162)]
         + [("Hi all", 551, 180)],
-        [Bubble((545, 96, 300, 20), True), Bubble((545, 126, 300, 20), True)],
+        [
+            Bubble((545, 96, 300, 20), True),
+            Bubble((545, 126, 300, 20), True),
+            Bubble((545, 176, 300, 20), True),
+        ],
     )
     assert [(m.sender, m.text) for m in merge(above, below)] == [
         ("Ana Alder", "Hello"),
@@ -685,3 +689,61 @@ def test_a_word_in_front_of_a_time_is_no_event():
 def test_a_headers_clock_split_by_ocr_is_joined():
     got = messages([("Ana Alder 1 5:09", 540, 100), ("quick call?", 551, 116)])
     assert [(it.sender, it.time, it.text) for it in got] == [("Ana Alder", "15:09", "quick call?")]
+
+
+def test_a_row_outside_every_bubble_is_a_notice_of_its_own():
+    rows = [
+        ("Ana Alder 11/10 11:20", 540, 120),
+        ("Morning", 551, 140),
+        ("Ben Brook was added to the chat.", 540, 180),
+        ("Recording saved to the shared folder", 540, 210),
+        ("and kept for a month.", 540, 226),  # its wrapped rest, closer than a notice
+        ("Ana Alder 11/10 11:30", 540, 260),
+        ("Thanks", 551, 280),
+        ("Monday 1 3:31 Meeting ended: 16m 9s", 540, 320),  # the clock split by OCR
+    ]
+    found = [Bubble((545, 136, 300, 20), True), Bubble((545, 276, 300, 20), True)]
+    assert plain(bubbled(rows, found)) == [
+        ("Ana Alder", "11/10 11:20", "Morning", False),
+        (SYSTEM, "", "Ben Brook was added to the chat.", False),
+        (SYSTEM, "", "Recording saved to the shared folder\nand kept for a month.", False),
+        ("Ana Alder", "11/10 11:30", "Thanks", False),
+        (SYSTEM, "Monday 13:31", "Meeting ended: 16m 9s", False),
+    ]
+
+
+def test_the_replies_the_app_suggests_are_no_message():
+    rows = [STAMP, ("Done, sent it", 1031, 176), ("Great!", 700, 230), ("Thanks", 800, 230)]
+    found = [
+        Bubble((1022, 172, 108, 20), True),
+        Bubble((690, 224, 70, 22), False),
+        Bubble((790, 224, 70, 22), False),
+    ]
+    assert plain(bubbled(rows, found)) == [("", "11/10 11:40", "Done, sent it", True)]
+
+
+def test_a_quote_ends_with_the_box_it_is_drawn_in():
+    rows = [
+        ("Ana Alder 11/10 11:20", 540, 120),
+        ("Ben Brook 10/10/2030 09:00", 556, 146),
+        ("the quoted line", 566, 162),
+        ("my answer below it", 556, 196),  # at the quote's indent, outside its box
+    ]
+    found = [Bubble((545, 136, 300, 84), True), Bubble((550, 140, 280, 40), False)]
+    got = bubbled(rows, found)
+    assert plain(got) == [("Ana Alder", "11/10 11:20", "my answer below it", False)]
+    assert got[0].quote == Quote("Ben Brook", "10/10/2030 09:00", "the quoted line")
+
+
+def test_boxes_side_by_side_without_rows_are_one_picture():
+    found = [Bubble((800, 176, 150, 120), False), Bubble((955, 180, 175, 110), False)]
+    assert plain(bubbled([STAMP], found)) == [("", "11/10 11:40", "", True)]
+
+
+def test_your_rows_whose_bubble_went_unseen_end_at_the_next_bubble():
+    rows = [STAMP, ("seen the logs", 989, 176), ("one more thing", 1031, 210)]
+    got = bubbled(rows, [Bubble((1022, 206, 108, 20), True)])
+    assert plain(got) == [
+        ("", "11/10 11:40", "seen the logs", True),
+        ("", "", "one more thing", True),
+    ]
