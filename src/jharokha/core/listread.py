@@ -42,8 +42,11 @@ Grouping rules, all of them:
   A read marker alone and centred (`Last read`, `New messages`) is no message.
 - entries, mails (a list): a section header (`Today`, `v Chats`, ...) starts a section; the
   rows between are split at the larger of two kinds of step from one row's top to the next
-  (inside an item, between items); with one kind only, each row is an item. Rows are title,
-  subtitle, then text; a date or time at the right edge is the item's time.
+  (inside an item, between items); with one kind only, each row is an item. Where the
+  app draws a divider between items (an inbox) and the pixels are given, the dividers split
+  them instead: a meeting card or a wrapped preview spaces a mail's rows unevenly; an item
+  whose cell runs to the region's top or bottom is marked `cut` or `below`. Rows are
+  title, subtitle, then text; a date or time at the right edge is the item's time.
 - Names lose avatar initials glued in front (`AA Ana Alder`); a trailing `..`, `...` or `…`
   on a name, title or subtitle is cut off and the item marked truncated.
 
@@ -125,6 +128,7 @@ _TOUCH = 3  # px a box found along a picture's own edge (or its shadow) may run 
 # A clock whose colon OCR lost (`1148`): too small a mark at a stamp's size.
 _BARE_CLOCK = re.compile(rf"(?P<day>(?:{_DAYPART})\s+)?(?:[01]?\d|2[0-3])[0-5]\d", re.I)
 _TAIL_SLACK = 4  # items before a screen's worth that a merge still searches
+_EDGE = 2  # px: a divided cell this close to the region's top or bottom runs on past it
 # Line heights of height a picture gives each row of its own: text sits a pitch apart, and a
 # card or quote box adds little padding, while OCR finds a word or two in a whole picture.
 _SPARSE = 3
@@ -180,6 +184,9 @@ class Item:
     who: str | None = None
     day: str = ""
     clock: str = ""
+    # A mail's unread mark as the pixels show it (core.panes.left_bar); None when they
+    # cannot tell, or were not given.
+    unread: bool | None = None
 
     def as_dict(self) -> dict[str, object]:
         if self.kind == "message":
@@ -195,6 +202,8 @@ class Item:
                 out["text"] = self.text
             if self.section:
                 out["section"] = self.section
+            if self.unread is not None:
+                out["unread"] = self.unread
         if self.truncated:
             out["truncated"] = True
         if self.cut:
@@ -212,17 +221,19 @@ def items(
     kind: str,
     bubbles: Sequence[Bubble] = (),
     view: Box | None = None,
+    cells: Sequence[Box] = (),
 ) -> list[Item]:
     """The items in the region box: kind is messages (a chat thread), entries (a chat list or
     any list) or mails (an inbox). bubbles: the thread's bubbles from the pixels
     (core.bubbles), for messages; view: the part of box its messages scroll in
-    (core.bubbles.viewport), box itself when not given. See the module docstring for how
-    lines become items."""
+    (core.bubbles.viewport), box itself when not given. cells: for a list, the boxes stacked
+    down the region that the app draws dividers between (core.panes), one item each when
+    rows fall in two or more of them. See the module docstring for how lines become items."""
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {', '.join(KINDS)}, not {kind!r}")
     if kind != "messages":
         rows = _rows(lines, box)
-        return _listed(rows, box, kind) if rows else []
+        return _listed(rows, box, kind, cells) if rows else []
     tinted = [b.box for b in bubbles if b.filled]
     rows = _rows(lines, box, view or box, tinted)
     return _messages(rows, box, bubbles) if rows or bubbles else []
@@ -688,7 +699,21 @@ def _split_gap(gaps: list[int]) -> float:
     return -1.0
 
 
-def _listed(rows: list[_Row], box: Box, kind: str) -> list[Item]:
+def _cell(r: _Row, cells: Sequence[Box]) -> int | None:
+    x, y, w, h = r.box
+    cx, cy = x + w / 2, y + h / 2
+    return next(
+        (i for i, c in enumerate(cells) if c[0] <= cx < c[0] + c[2] and c[1] <= cy < c[1] + c[3]),
+        None,
+    )
+
+
+def _listed(rows: list[_Row], box: Box, kind: str, cells: Sequence[Box] = ()) -> list[Item]:
+    # Dividers the app draws are the items' bounds when they hold the rows; text steps are
+    # only a guess at them.
+    held = [_cell(r, cells) for r in rows]
+    if None in held or len(set(held)) < 2:
+        held = []
     sections: list[str] = []
     gaps: list[int] = []
     prev: _Row | None = None
@@ -707,19 +732,24 @@ def _listed(rows: list[_Row], box: Box, kind: str) -> list[Item]:
     # headers instead and come out as one entry.
     hs = sorted(r.box[3] for r in rows)
     alone = _ALONE * hs[len(hs) // 2] if hs else float("inf")
-    groups: list[tuple[str, list[_Row]]] = []
+    groups: list[tuple[str, list[_Row], Box | None]] = []
     section, prev = "", None
-    for r, sec in zip(rows, sections, strict=True):
+    for k, (r, sec) in enumerate(zip(rows, sections, strict=True)):
         if sec:
             section, prev = sec, None
             continue
-        if prev is None or _step(prev, r) > split or _step(prev, r) > alone:
-            groups.append((section, []))
+        if held:
+            apart = held[k] != held[k - 1]
+        else:
+            apart = prev is not None and (_step(prev, r) > split or _step(prev, r) > alone)
+        if prev is None or apart:
+            c = held[k] if held else None
+            groups.append((section, [], cells[c] if c is not None else None))
         groups[-1][1].append(r)
         prev = r
     edge = box[0] + box[2] * (1 - _RIGHT_EDGE)
     out = []
-    for section, group in groups:
+    for section, group, cell in groups:
         time, texts = "", []
         for r in group:
             t = r.text
@@ -741,6 +771,8 @@ def _listed(rows: list[_Row], box: Box, kind: str) -> list[Item]:
             truncated |= short != t
             rest.append(short)
         refs = tuple(sorted(i for r in group for i, _ in r.parts))
+        # An item whose divided cell runs to the region's top or bottom edge is cut there:
+        # its other rows are on the next screen, where it shows whole.
         out.append(
             Item(
                 "mail" if kind == "mails" else "entry",
@@ -752,6 +784,8 @@ def _listed(rows: list[_Row], box: Box, kind: str) -> list[Item]:
                 text="\n".join(rest[1:]),
                 section=section,
                 truncated=truncated,
+                cut=cell is not None and cell[1] <= box[1] + _EDGE,
+                below=cell is not None and cell[1] + cell[3] >= box[1] + box[3] - _EDGE,
             )
         )
     return out
@@ -833,15 +867,33 @@ def merged(older: list[Item], newer: list[Item]) -> tuple[list[Item], bool]:
     same way (item_key, and only one such in each). The read below continues from there:
     what newer shows above the anchor is older's already, and only the anchor and what
     follows it are matched item by item (`_fuzzy`), so nothing below it can be pulled back
-    onto an older item that merely reads alike. With no anchor, every item is matched."""
+    onto an older item that merely reads alike. With no anchor, every item is matched.
+
+    A list's item cut by the edge between the two reads (`below` at the end of older, `cut`
+    at the start of newer) is left out: the other read shows it whole, while its part
+    matches nothing. A list's item read without its section (the header scrolled off
+    above it) is in the section of the item before it."""
+    if older and newer and older[-1].below and older[-1].kind != "message":
+        older = older[:-1]
+    if older and newer and newer[0].cut and newer[0].kind != "message":
+        newer = newer[1:]
     if not older or not newer:
-        return older + newer, True
+        return _sectioned(older + newer), True
     if at := _anchor(older, newer):
         i, j = at
         tail, _ = _fuzzy(older[i:], newer[j:])
-        return _unique(older[:i] + tail), True
+        return _sectioned(_unique(older[:i] + tail)), True
     out, joins = _fuzzy(older, newer)
-    return _unique(out), joins > 0
+    return _sectioned(_unique(out)), joins > 0
+
+
+def _sectioned(its: list[Item]) -> list[Item]:
+    out: list[Item] = []
+    for it in its:
+        if not it.section and it.kind != "message" and out and out[-1].section:
+            it = replace(it, section=out[-1].section)
+        out.append(it)
+    return out
 
 
 def item_key(it: Item) -> str:

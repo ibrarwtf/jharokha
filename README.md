@@ -54,7 +54,9 @@ An action is a checked sequence of steps run by `jharokha_do` (`src/jharokha/app
 | `teams.messages {chat, from, to}` | The messages from one day to another, oldest first, scrolling back to `from` and down past `to`. |
 | `teams.open_chat {name}`, `teams.draft {chat, text}` | Open a chat; type a draft as plain text into the empty compose box, never sending. |
 | `teams.send {chat}` | Send what the compose box of the chat in front holds, by its Send button, with `allow="irreversible"`; checked by the box emptying and the text showing in the thread. |
-| `outlook.unread {folder}`, `outlook.open {subject}` | A folder's unread mails; one mail's reading pane. |
+| `outlook.mails {folder, tab, from, to, n}` | A folder's mails, newest first, scrolling down the list to `from`, its end or `n`: each once with sender, subject, time, preview, date section and unread; opens none. |
+| `outlook.read {pages}`, `outlook.open {subject, sender, time}` | The mail in the reading pane whole (header, then its text over several scrolls, each line once), clicking nothing; the same after opening one from the list, which marks it read. |
+| `outlook.unread {folder}` | A folder's unread count and the mails its list shows. |
 | `terminal.run {command}` | A command's output, exit code and status, read up to the shell's next state prompt; long output paged back from the shell. |
 | `terminal.read_file {path, from, count}`, `terminal.write_file {path, text}` | A page of a file's lines, numbered; a file written from this machine's clipboard and checked by its SHA-256, nothing of it typed. |
 | `terminal.setup` | Prepares the PowerShell tab: a prompt that shows the command counter, date, time, status, exit code and directory, no colours or predictions, and the font learned from the alphabet it prints. Only this action prepares a tab: the others refuse a tab without the prompt (`not_prepared`) or running a program (`not_a_shell`), sending nothing. |

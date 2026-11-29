@@ -78,6 +78,8 @@ at = [0.65, 0.5]
 box = [0.378, 0.122, 0.622, 0.828]
 focus = true
 
-# The compose box sits inside the thread's pane with no edge of its own: a box.
+# The compose box sits inside the thread's pane, often with no edge of its own: a box. A
+# draft of several lines grows it up over the thread, and the box's border then shows.
 [app.teams.view.chat.region.compose]
 box = [0.378, 0.87, 0.622, 0.079]
+grows = true

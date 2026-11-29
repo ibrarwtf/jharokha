@@ -43,9 +43,124 @@ as = "items"
 fields = { sender = "title", subject = "subtitle", preview = "text" }
 into = "messages"
 
+# The mail actions below only look and scroll: the input they send is the taskbar icon,
+# Ctrl+1, the folder flyout and a folder in it, the Focused or Other tab, the mouse wheel
+# over the list or the reading pane (at a blank point there, on no link or button), and in
+# outlook.open one click on a mail in the list. Nothing is ever clicked in the reading pane.
+
+[action.outlook.mails]
+summary = """The mails in a folder's list, newest first as the list shows them: scrolls down
+from its top until a mail older than `from` shows, the list's end, or n mails. Each mail
+once, with sender, subject, time, preview (screen text), its date section (Today,
+Yesterday, ...) and unread true or false where the bar Outlook draws beside an unread mail
+can be told from the pixels (left out when not). `to` keeps those up to a day or time.
+Opens no mail, so marks none read; leaves the list at its top."""
+args.folder = { type = "text", default = "", max_len = 100, doc = "e.g. Inbox, Sent Items; omit for the folder open now" }
+args.tab = { type = "choice", choices = ["", "Focused", "Other"], default = "", doc = "an inbox's Focused or Other; omit for the one shown" }
+args.from = { type = "text", pattern = '[\w/:., ]{2,30}', default = "", doc = "the oldest day or time kept, as the list prints times: 14/03, Mon, Yesterday, 09:30" }
+args.to = { type = "text", pattern = '[\w/:., ]{2,30}', default = "", doc = "the newest day or time kept; omit for up to now" }
+args.n = { type = "number", default = 30, max = 200, doc = "at most this many mails" }
+
+[[action.outlook.mails.step]]
+do = "focus"
+switch = true
+
+[[action.outlook.mails.step]]
+do = "press"
+keys = "ctrl+1"
+expect = { view = "mail", ready = true }
+
+# The flyout only when a folder is asked for that the list's header does not name already.
+[[action.outlook.mails.step]]
+do = "click"
+target = { region = "menu" }
+unless = { text = "{folder}", region = "header" }
+expect = { text = "{folder}", region = "folders" }
+
+[[action.outlook.mails.step]]
+do = "click"
+target = { text = "{folder}", region = "folders", nth = 1 }
+unless = { text = "{folder}", region = "header" }
+expect = { gone = "Add account", region = "folders" }
+
+# Skipped when tab is left out.
+[[action.outlook.mails.step]]
+do = "click"
+target = { text = "{tab}", region = "header" }
+
+# To the top first, in case the list was left scrolled down.
+[[action.outlook.mails.step]]
+do = "scroll"
+region = "list"
+ticks = 100
+max = 1
+home = "top"
+
+# Five notches at a time, short of a screen, so each mail shows whole in one read at least.
+[[action.outlook.mails.step]]
+do = "scroll"
+region = "list"
+ticks = -5
+max = 80
+until = { before = "{from}", region = "list" }
+collect = "mails"
+fields = { sender = "title", subject = "subtitle", preview = "text" }
+since = "{from}"
+upto = "{to}"
+limit = "{n}"
+home = "top"
+timeout_s = 20
+
+[[action.outlook.mails.step]]
+do = "extract"
+items = "mails"
+pick = "count"
+into = "count"
+
+[action.outlook.read]
+summary = """The mail open in the reading pane, whole: header (subject, from, to, cc, date)
+and its text from the top down over up to pages turns of the wheel, each line once (screen
+text, the header's rows included), then scrolled back to its top. Clicks nothing."""
+args.pages = { type = "number", default = 10, max = 40, doc = "wheel turns down at most" }
+
+[[action.outlook.read.step]]
+do = "focus"
+switch = true
+view = "mail"
+
+[[action.outlook.read.step]]
+do = "scroll"
+region = "reading"
+ticks = 100
+max = 1
+aim = "blank"
+home = "top"
+
+[[action.outlook.read.step]]
+do = "read"
+region = "reading"
+as = "head"
+into = "mail"
+
+[[action.outlook.read.step]]
+do = "scroll"
+region = "reading"
+ticks = -5
+max = "{pages}"
+collect = "body"
+as = "lines"
+aim = "blank"
+home = "top"
+timeout_s = 20
+
 [action.outlook.open]
-summary = "Open the message with this subject from the list and return its reading pane."
+summary = """Open the mail with this subject from the list, which marks it read, and return
+it whole as outlook.read does. sender and time (as the list shows them) pick one of
+several mails with that subject."""
 args.subject = { type = "text", max_len = 300 }
+args.sender = { type = "text", max_len = 200, default = "" }
+args.time = { type = "text", max_len = 40, default = "" }
+args.pages = { type = "number", default = 10, max = 40, doc = "wheel turns down at most" }
 
 [[action.outlook.open.step]]
 do = "focus"
@@ -58,13 +173,33 @@ expect = { view = "mail", ready = true }
 
 [[action.outlook.open.step]]
 do = "click"
-target = { text = "{subject}", region = "list" }
+target = { text = "{subject}", region = "list", near = ["{sender}", "{time}"] }
 expect = { text = "{subject}", region = "reading" }
+
+[[action.outlook.open.step]]
+do = "scroll"
+region = "reading"
+ticks = 100
+max = 1
+aim = "blank"
+home = "top"
 
 [[action.outlook.open.step]]
 do = "read"
 region = "reading"
-into = "message"
+as = "head"
+into = "mail"
+
+[[action.outlook.open.step]]
+do = "scroll"
+region = "reading"
+ticks = -5
+max = "{pages}"
+collect = "body"
+as = "lines"
+aim = "blank"
+home = "top"
+timeout_s = 20
 
 [action.outlook.switch]
 summary = """Bring Outlook forward by its taskbar icon. When it has several windows the icon

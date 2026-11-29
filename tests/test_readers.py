@@ -1,4 +1,7 @@
+from PIL import Image, ImageDraw
+
 from jharokha.core import apps
+from jharokha.core.models import Frame
 from jharokha.core.readers import format_items, items, table
 
 from .conftest import lines_for
@@ -139,3 +142,49 @@ def test_an_item_a_second_look_reads_differently_is_unsteady():
     grouped = [{"region": "a.list", "reader": "list", "items": first}]
     marked, n = unsteady(grouped, [{"region": "a.list", "reader": "list", "items": again}])
     assert n == 1 and marked[0]["items"][1]["unsteady"] is True
+
+
+# An inbox with invented mails: a divider under each one, and a meeting card in the first
+# that spaces its rows unevenly (a button beside the card's first row, its date a line lower).
+INBOX_BOX = (300, 100, 500, 300)
+INBOX = [
+    ("Ana Alder", 320, 110),
+    ("Build report", 320, 130),
+    ("Mon 10:05", 730, 130),
+    ("All green this morning", 320, 150),
+    ("Tue 12/11 09:00", 360, 182),
+    ("Accept", 700, 188),
+    ("No conflicts", 360, 200),
+    ("Ben Brook", 320, 232),
+    ("Lunch on Friday", 320, 252),
+    ("Sun 18:40", 730, 252),
+    ("Who is in", 320, 272),
+    ("Mia Torres", 320, 302),
+    ("Release notes", 320, 322),
+    ("Sat 09:12", 730, 322),
+    ("Draft attached", 320, 342),
+]
+
+
+def _inbox_frame() -> Frame:
+    img = Image.new("RGBA", (820, 420), (255, 255, 255))
+    d = ImageDraw.Draw(img)
+    for y in (222, 292, 362):
+        d.line((300, y, 800, y), fill=(220, 220, 220))
+    return Frame(img.width, img.height, img.tobytes("raw", "BGRA"), 1, 0.0)
+
+
+def test_mails_are_split_at_the_dividers_the_inbox_draws():
+    got = items("list", lines_for(INBOX), INBOX_BOX, "mails", frame=_inbox_frame())
+    assert [(it.title, it.subtitle, it.time, it.text) for it in got] == [
+        (
+            "Ana Alder",
+            "Build report",
+            "Mon 10:05",
+            "All green this morning\nTue 12/11 09:00\nAccept\nNo conflicts",
+        ),
+        ("Ben Brook", "Lunch on Friday", "Sun 18:40", "Who is in"),
+        ("Mia Torres", "Release notes", "Sat 09:12", "Draft attached"),
+    ]
+    # Without the pixels the uneven card rows hide the steps between mails.
+    assert len(items("list", lines_for(INBOX), INBOX_BOX, "mails")) != 3

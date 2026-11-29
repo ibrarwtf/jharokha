@@ -53,11 +53,19 @@ box = [0.06, 0.052, 0.05, 0.035]
 
 [app.outlook.view.mail.region.folders]  # the flyout, while it is open
 box = [0.052, 0.09, 0.252, 0.86]
+overlay = true
 
+# The list's header: the folder's name, or the Focused and Other tabs for an inbox with
+# focused inbox on.
+[app.outlook.view.mail.region.header]
+box = [0.052, 0.145, 0.365, 0.04]
+
+# Under the list's header (the folder's name or the Focused and Other tabs and the sort
+# buttons), which is no mail.
 [app.outlook.view.mail.region.list]
 reader = "list"
 kind = "mails"
-box = [0.052, 0.131, 0.365, 0.818]
+box = [0.052, 0.19, 0.365, 0.759]
 
 [app.outlook.view.mail.region.reading]
 box = [0.448, 0.131, 0.534, 0.818]

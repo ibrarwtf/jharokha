@@ -138,6 +138,12 @@ class Region:
     focus: bool = False
     kind: str | None = None  # a list's items: messages, entries or mails
     banner: str | None = None  # a banner's button that, shown in the region, pushes it down
+    # Drawn over other regions only while open (a flyout): the regions under it keep their
+    # lines, which are theirs whenever it is closed.
+    overlay: bool = False
+    # Drawn taller as it fills (a compose box growing up over a thread): its top is the top
+    # of the pane the pixels show around it.
+    grows: bool = False
 
     @property
     def label(self) -> str:
@@ -379,7 +385,7 @@ def _cues(v: Any, where: str) -> tuple[Cue, ...]:
 
 
 def _region(name: str, t: dict[str, Any], where: str) -> Region:
-    _only(t, ("reader", "kind", "at", "to", "box", "focus", "banner"), where)
+    _only(t, ("reader", "kind", "at", "to", "box", "focus", "banner", "overlay", "grows"), where)
     reader = t.get("reader", "text")
     if reader not in READERS:
         raise AppError(f"{where}.reader must be one of {', '.join(READERS)}")
@@ -396,6 +402,12 @@ def _region(name: str, t: dict[str, Any], where: str) -> Region:
     banner = t.get("banner")
     if banner is not None and (not isinstance(banner, str) or not banner.strip()):
         raise AppError(f"{where}.banner must be text")
+    overlay = t.get("overlay", False)
+    if not isinstance(overlay, bool):
+        raise AppError(f"{where}.overlay must be true or false")
+    grows = t.get("grows", False)
+    if not isinstance(grows, bool):
+        raise AppError(f"{where}.grows must be true or false")
     return Region(
         name=_id(name, where),
         reader=reader,
@@ -405,6 +417,8 @@ def _region(name: str, t: dict[str, Any], where: str) -> Region:
         focus=focus,
         kind=kind,
         banner=banner,
+        overlay=overlay,
+        grows=grows,
     )
 
 
@@ -693,14 +707,16 @@ class Catalog:
         var = self.variant(app, view, found, width, height, bar)
         v = self.apps[app].views[view]
         shift = bar.shift if bar else 0
+        reg = v.regions.get(name)
         if var and name in var.regions:
             how = f"calibrated {var.name}" if var.name else "calibrated"
             box = _down(to_box(var.regions[name], width, height), shift, height)
             if name in v.grids:
                 box = _to_bottom(box, panes, height, bar)
-            return box, how
-        reg = v.regions.get(name)
+            return _grown(box, how, panes, height) if reg and reg.grows else (box, how)
         got = place(reg, panes, width, height, shift) if reg else None
+        if got and reg and reg.grows:
+            return _grown(got[0], got[1], panes, height)
         if got and reg and reg.box and got[1] == "pane" and name in v.grids:
             # A terminal's tab strip shares the body's background, so the pane takes it in:
             # its titles, off the rows' rhythm, pull the measured pitch from 23 to 22.3 px
@@ -732,9 +748,11 @@ class Catalog:
         if outer is None:
             return []
         out = []
-        for other in self.apps[app].views[view].regions:
+        for other, reg in self.apps[app].views[view].regions.items():
+            if other == name or reg.overlay:
+                continue
             placed = self.region_box(app, view, other, panes, found, width, height, bar)
-            if other == name or placed is None:
+            if placed is None:
                 continue
             b = placed[0]
             if b[2] * b[3] < outer[0][2] * outer[0][3] and _covered(b, outer[0]) >= 0.9:
@@ -808,6 +826,24 @@ def place(
         if fallback is None or iou(b, fallback) >= PANE_FIT:
             return b, "pane"
     return (fallback, "box") if fallback else None
+
+
+_GROWN = 0.6  # of the window's height: a pane taller than this is the one the box sits in
+
+
+def _grown(box: Box, how: str, panes: list[Box], height: int) -> tuple[Box, str]:
+    """box with its top raised to the pane holding its middle, when that pane lies inside it
+    side to side (the box's own border; the pane it sits in is wider) and reaches above it,
+    yet is no pane the size of the view."""
+    x, y, w, h = box
+    cx, cy = x + w / 2, y + h / 2
+    for px, py, pw, ph in panes:
+        if not (px <= cx < px + pw and py <= cy < py + ph):
+            continue
+        if px >= x - 2 and px + pw <= x + w + 2 and py < y and ph <= _GROWN * height:
+            return (x, py, w, y + h - py), f"{how}, grown"
+        break
+    return box, how
 
 
 def _covered(inner: Box, outer: Box) -> float:

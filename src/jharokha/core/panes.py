@@ -75,6 +75,44 @@ def colour_share(frame: Frame, box: Box, rgb: tuple[int, int, int], tolerance: i
     return float(near.mean())
 
 
+_CHROMA = 60  # levels between an RGB pixel's strongest and weakest channel: a colour, no grey
+_BAR = (
+    3,
+    10,
+)  # px wide a bar is: wider than a selected item's 1 px border, narrower than an avatar
+_BAR_SPAN = 0.8  # of box's height a bar's columns are coloured down
+_BAR_NONE = 0.2  # coverage under which a column is no part of a bar at all
+
+
+def left_bar(frame: Frame, box: Box) -> bool | None:
+    """Whether a coloured bar runs down box, a few pixels wide, as a list marks an unread
+    item at its left edge: colour, not brightness, since a selected or hovered item's fill
+    is a pale tint of the same hue. True when a run of columns _BAR wide is coloured down
+    most of box; False when no column is coloured down more than a little of it; None
+    between (an avatar's photo reaching the strip, a mark of another shape). Pass the
+    strip between the list's left edge and the item's text, over the item's rows."""
+    x, y, w, h = box
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(frame.width, x + w), min(frame.height, y + h)
+    if x1 - x0 < _BAR[0] or y1 <= y0:
+        return None
+    a = np.frombuffer(frame.bgra, np.uint8).reshape(frame.height, frame.width, 4)
+    s = a[y0:y1, x0:x1, :3].astype(np.int16)
+    cover = ((s.max(axis=2) - s.min(axis=2)) >= _CHROMA).mean(axis=0)
+    run = 0
+    unsure = False
+    for c in [*cover.tolist(), 0.0]:
+        if c >= _BAR_SPAN:
+            run += 1
+            continue
+        if _BAR[0] <= run <= _BAR[1]:
+            return True
+        # A run of 1 or 2 px is a border (a selected item's): neither a bar nor a doubt.
+        unsure |= run > _BAR[1] or c > _BAR_NONE
+        run = 0
+    return None if unsure else False
+
+
 def reading_panes(frame: Frame, region: Box | None = None) -> list[Box] | None:
     """The panes to read the frame (or a region of it) in: the whole frame's panes, cut to
     the region so a region reads as it does on the full screen. None when the frame shows
