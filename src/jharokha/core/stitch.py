@@ -148,8 +148,8 @@ def _candidates(
     # What is fixed is left out on both sides of a pairing, not set to the pane's level on
     # one: a tall bubble's tint fixed at one place would else differ from the same tint
     # moved, and the true shift lose to a chance one.
-    loose = ~fixed[:, : k * _COARSE].reshape(h, k, _COARSE).any(axis=2)
-    ra, rb = busy_a.any(axis=1), busy_b.any(axis=1)
+    loose = ~np.asarray(fixed[:, : k * _COARSE].reshape(h, k, _COARSE).any(axis=2))
+    ra, rb = np.asarray(busy_a.any(axis=1)), np.asarray(busy_b.any(axis=1))
     scores = []
     # Under a bar the content shows only between the bars: a shift nearly that tall leaves
     # a sliver of a few rows on either side that matches by chance.
