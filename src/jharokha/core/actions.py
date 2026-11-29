@@ -478,6 +478,8 @@ def picked(before: Snapshot, after: Snapshot, icon: tuple[int, int]) -> list[Lin
     when every one of them ends in the ellipsis a picker cuts titles with, so that a name
     in the app's own text there is never clicked. Empty when no picker shows."""
     x, y = icon
+    if after.frame is None:
+        return []  # text alone cannot tell a picker from a window that came up there
     top = y < after.size[1] / 2
     lo, hi = (
         (y + PICKER_BAND[0], y + PICKER_BAND[1])
@@ -492,6 +494,7 @@ def picked(before: Snapshot, after: Snapshot, icon: tuple[int, int]) -> list[Lin
             if lo <= ln.box[1] + ln.box[3] // 2 <= hi
             and abs(ln.box[0] + ln.box[2] // 2 - x) <= PICKER_REACH
             and len(ln.text.strip()) >= 3
+            and _on_card(after.frame, ln.box, x)
         ),
         key=lambda ln: ln.box[0],
     )
@@ -500,6 +503,73 @@ def picked(before: Snapshot, after: Snapshot, icon: tuple[int, int]) -> list[Lin
         return new
     cut = [ln for ln in band if _ELLIPSIS_END.search(ln.text)]
     return band if band and len(cut) == len(band) else []
+
+
+PICKER_FLAT = 5  # brightness levels across a card: its plain colour, the tile under the pointer
+PICKER_TOP = 3  # line heights at most from a card's top edge down to its title
+PICKER_TALL = (6, 30)  # line heights a card spans: a title over a window's thumbnail
+PICKER_CENTRED = 6  # px a card may sit off the icon it belongs to
+PICKER_EDGE = 8  # px from the screen's edge within which a card is pushed off centre
+
+
+def _on_card(frame: Frame, box: Box, icon_x: int) -> bool:
+    """A title stands on a window picker's card: a plain rectangle whose top edge is a
+    little above the title, centred on the icon (Windows centres it there unless the
+    screen's edge pushes it in), tall enough for a thumbnail under the title. A window
+    that came up at the icon's place instead, its tab titles or its lines, is no card,
+    and a click there would land in that window. Brightness, not colour: the codec smears
+    the app icon beside a title into the card's colour."""
+    import numpy as np  # the server starts without it
+
+    x0, y0, w, h = box
+    width, height = frame.width, frame.height
+    px = np.frombuffer(frame.bgra, np.uint8).reshape(height, width, 4)
+
+    def lum(ys: int, xs: int | slice) -> Any:
+        return px[ys, xs, :3].mean(axis=-1)
+
+    pad, cx = y0 - max(3, h // 3), x0 + w // 2
+    if pad <= 0 or not 0 <= cx < width or x0 < 0 or x0 + w > width:
+        return False
+    c = float(np.median(lum(pad, slice(x0, x0 + w))))
+
+    def plain(v: Any) -> Any:
+        return np.abs(v - c) <= PICKER_FLAT
+
+    if not plain(lum(pad, cx)):
+        return False
+    top = pad
+    while top > 0 and plain(lum(top - 1, cx)):
+        top -= 1
+    if y0 - top > PICKER_TOP * h:
+        return False
+    row = plain(lum(top + min(4, (y0 - top) // 2), slice(None)))  # below the round corners
+    left = right = cx
+    while left > 0 and row[left - 1]:
+        left -= 1
+    while right < width - 1 and row[right + 1]:
+        right += 1
+    mid = (left + right) / 2
+    if not (
+        abs(mid - icon_x) <= PICKER_CENTRED
+        or (left <= PICKER_EDGE and icon_x < mid)
+        or (right >= width - 1 - PICKER_EDGE and icon_x > mid)
+    ):
+        return False
+    # Down both narrow side margins, any of a few pixels plain: a thumbnail fills the
+    # middle, and an icon's or a thumbnail's smoothed edge reaches into a margin. Behind
+    # a card as light as itself one side runs on past its foot; both together do not.
+    sides = (slice(left + 2, left + 6), slice(right - 5, right - 1))
+
+    def margin(yy: int) -> bool:
+        return all(bool(plain(lum(yy, s)).any()) for s in sides)
+
+    bottom = y0 + h // 2
+    if not margin(bottom):
+        return False
+    while bottom < height - 1 and margin(bottom + 1):
+        bottom += 1
+    return PICKER_TALL[0] * h <= bottom - top <= PICKER_TALL[1] * h
 
 
 _ELLIPSIS_END = re.compile(r"(\.\.\.|…)\s*$")

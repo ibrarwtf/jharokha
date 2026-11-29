@@ -200,6 +200,17 @@ def test_an_icon_no_picture_is_of_moves_nothing_and_decides_nothing():
     assert p.where(f, fr) == {"alpha": centre(1), "beta": centre(2)}
 
 
+def test_an_icon_surely_not_an_apps_picture_refutes_a_spot_for_it():
+    p = front.Places()
+    taught(p, ["alpha", "beta"])
+    fr, f = taskbar(["alpha", "other", "beta"], "alpha")
+    # a measured spot for beta now over another app's icon; beta's own icon is not refuted
+    assert p.refutes(f, fr, "beta", centre(1)) and not p.refutes(f, fr, "beta", centre(2))
+    # no picture of the app, no frame or no bar: nothing is known against the spot
+    assert not p.refutes(f, fr, "gamma", centre(1))
+    assert not p.refutes(f, None, "beta", centre(1)) and not p.refutes(None, fr, "beta", 0)
+
+
 def test_the_taskbar_moved_to_the_other_edge_needs_no_learning_again():
     p = front.Places()
     taught(p, ORDER)
