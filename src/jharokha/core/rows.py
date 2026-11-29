@@ -111,8 +111,11 @@ def calibrate(frame: Frame, lines: Sequence[Line], box: Box) -> Grid | None:
     # A row's ink, ascender to descender, takes more than half its cell: no period below
     # the tallest row's ink, none at twice it (rows with a blank line between each).
     band = _median_band(across)
-    found = _whole(across, band, 2 * band - 1) or _period(
-        across.astype(np.float64), 0.8 * text_h, 2.5 * text_h, gain=10
+    found = (
+        _whole(across, band, 2 * band - 1)
+        # A bar cursor reaches a pixel past its row, and may be the tallest ink on screen.
+        or _dip(across, 0.8 * band, 2 * band - 1)
+        or _period(across.astype(np.float64), 0.8 * text_h, 2.5 * text_h, gain=10)
     )
     if found is None:
         return None
@@ -219,6 +222,24 @@ def _whole(profile: np.ndarray, lo: float, hi: float) -> tuple[float, float] | N
     if width[best] > _CLEAR * min(width[best - 1], width[best + 1]):
         return None
     return _boundary(first, folds[best], best)
+
+
+_DIP = 0.975  # the fold's width against a period a pixel either side, for two or three rows
+
+
+def _dip(profile: np.ndarray, lo: float, hi: float) -> tuple[float, float] | None:
+    """The whole period in lo..hi whose fold is narrower than the folds a pixel either side
+    by the most, for a screen of two or three rows, where _whole sees none stand out: two
+    rows land on each other only at the pitch, but a longer period piles them into a cell
+    with as little spread, so the narrowest fold for its period says nothing there. None
+    when no period is a dip (one row)."""
+    got = _folds(profile, lo, hi)
+    if got is None:
+        return None
+    first, folds, width, span = got
+    depth = {p: width[p] / min(width[p - 1], width[p + 1]) for p in span}
+    best = min(span, key=lambda p: depth[p])
+    return _boundary(first, folds[best], best) if depth[best] <= _DIP else None
 
 
 def _folds(

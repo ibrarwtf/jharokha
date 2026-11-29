@@ -262,6 +262,85 @@ def test_the_pitch_is_the_whole_period_the_rows_fold_onto():
     assert rows._whole(half, 19, 37) is None  # noqa: SLF001
 
 
+def test_two_or_three_rows_give_the_pitch_by_the_fold_that_dips():
+    """A fresh tab's banner and prompt, or an output row over a prompt: no fold stands out by
+    the measure many rows need, but the pitch is still the one a pixel either side widens."""
+    from jharokha.core import rows
+
+    # A row's ink by pixel row: faint ascenders, the capitals' tops, the body, the baseline,
+    # descenders; each row draws more or less of it.
+    shape = np.array([6, 10, 14, 220] + [150] * 12 + [240] + [25] * 5, float)
+
+    def profile(tops: list[int], weights: list[float]) -> np.ndarray:
+        out = np.zeros(max(tops) + 40)
+        for top, w in zip(tops, weights, strict=True):
+            out[top : top + len(shape)] += w * shape
+        return out
+
+    assert rows._whole(profile([40, 63], [1.0, 0.6]), 17, 33) is None  # noqa: SLF001
+    for tops, weights in (([40, 63], [1.0, 0.6]), ([40, 63, 86], [1.0, 1.3, 0.2])):
+        found = rows._dip(profile(tops, weights), 14, 33)  # noqa: SLF001
+        assert found is not None and found[0] == 23.0
+    assert rows._dip(profile([40], [1.0]), 14, 33) is None  # noqa: SLF001
+
+
+def test_a_fresh_tab_of_banner_and_prompt_is_read_at_its_pitch_and_waits_at_its_prompt():
+    """A fresh tab shows two rows: the banner and `PS ...>` with the bar cursor after it.
+    Measured a few pixels short, the grid put a third row through the prompt's descenders
+    and the cursor's foot, the engine read those slivers as marks, and terminal.setup saw
+    no prompt at the bottom and refused."""
+    from jharokha.core import rows, shell
+    from jharokha.core.models import Line
+
+    p, cw, oy, ox = 23, 12, 10, 10
+    # Ink across a glyph's columns by pixel row from its cell's top: a faint ascender, the
+    # capitals' tops, the body, the baseline, descenders.
+    shape = [0, 0, 1, 1, 1, 7] + [4] * 12 + [8, 1, 1, 0, 0]
+    texts = ["PowerShell 7.6.0", "PS C:\\work>"]
+    img = np.full((H, W, 3), 12, np.uint8)
+    for r, t in enumerate(texts):
+        for c, ch in enumerate(t):
+            if ch == " ":
+                continue
+            for k, m in enumerate(shape):
+                x = ox + c * cw + 2 + (c + k) % 3
+                img[oy + r * p + k, x : x + m] = 204
+    x = ox + len(texts[1]) * cw
+    img[oy + p - 1 : oy + 2 * p, x : x + 2] = 204  # the bar, a pixel taller than its row
+    bgra = np.dstack([img[..., 2], img[..., 1], img[..., 0], np.full((H, W), 255, np.uint8)])
+    frame = Frame(W, H, bgra.tobytes(), 1, time.time())
+    lines = [Line(t, (ox, oy + r * p + 5, cw * len(t), 15), ()) for r, t in enumerate(texts)]
+
+    g = rows.calibrate(frame, lines, BOX)
+    assert g is not None and g.pitch == p
+
+    def engine(boxes: list) -> list[str]:
+        """Each row's text where the grid puts a row of the screen, and a stroke for a
+        sliver anywhere else."""
+        out = []
+        for b in boxes:
+            r = round((b[1] - oy) / p)
+            on_row = 0 <= r < len(texts) and abs(b[1] - (oy + r * p)) <= 2
+            out.append(texts[r] if on_row else "1")
+        return out
+
+    got = glyphs.read(frame, rows.bounded(g, frame, BOX), BOX, glyphs.Store(), engine)
+    assert shell.at_prompt([t or "" for t in got.texts])
+
+
+def test_a_cursor_after_unknown_cells_keeps_their_spaces():
+    """Before any glyph is known a run of cells goes to the engine with a cell either side,
+    and the bar cursor after the text is read as one more stroke: one character too many,
+    and the run lost its spaces (`> cd x` came back `>cdx`)."""
+    frame = draw(["ab cd"])
+    px = np.frombuffer(frame.bgra, np.uint8).reshape(H, W, 4).copy()
+    x = OX + 5 * CW
+    px[OY : OY + PITCH - 1, x : x + 2, :3] = INK  # the bar, in its cell's left edge
+    frame = Frame(W, H, px.tobytes(), 2, frame.ts)
+    got = glyphs.read(frame, GRID, BOX, glyphs.Store(), lambda boxes: ["ab cd|"] * len(boxes))
+    assert got.texts[0] == "ab cd"
+
+
 class _Engine:
     """The second engine as Session reaches it (screen.source.reread): reads nothing."""
 

@@ -309,6 +309,10 @@ def _read_rows(
                 chars = chars[1:]
             if len(chars) > len(cols_in) and right != " " and chars[-1:] == [right]:
                 chars = chars[:-1]
+            # A bar cursor in the cell after the run is no glyph but the engine reads it as
+            # a stroke; left in, the count is off and the run's spaces are lost.
+            if len(chars) > len(cols_in) and c1 + 1 < cols and cur[i, c1 + 1]:
+                chars = chars[:-1]
             if len(chars) == len(cols_in):
                 for col, ch in zip(cols_in, chars, strict=True):
                     label[i, col] = ch
