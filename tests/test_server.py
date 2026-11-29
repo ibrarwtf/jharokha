@@ -1047,6 +1047,9 @@ async def test_input_is_refused_when_another_window_came_forward_since_the_last_
         state["active"] = None  # focus nowhere in the session is a change too
         r = await c.call_tool("jharokha_do", {"action": "terminal.setup"})
         assert r.is_error and text(r).startswith("front_changed")
+        # an action that brings its own app forward first does not care what was in front
+        r = await c.call_tool("jharokha_do", {"action": "teams.latest", "args": {"chat": "x"}})
+        assert "front_changed" not in text(r)
         assert not any(t.startswith(("typed", "clicked", "pasted")) for t, _, _ in source.items)
         await c.call_tool("jharokha_status", {})  # a look: the retry fits what was seen
         r = await c.call_tool("jharokha_act", {"op": "type", "text": "hello", "show": "none"})

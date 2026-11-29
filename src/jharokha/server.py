@@ -386,15 +386,18 @@ def build_server(
 
         return inner
 
-    def still_front(frame: Frame, need_look: bool = False) -> None:
+    def still_front(frame: Frame, need_look: bool = False, tab_only: bool = False) -> None:
         """The window in front (and terminal tab) is the one the caller last looked at;
-        with need_look, a look there must have been."""
+        with need_look, a look there must have been; with tab_only, another window in
+        front is no refusal (the caller brings its own forward), another tab still is."""
         now = front_of(frame)
         try:
             if need_look and not seen["looked"]:
                 raise guard.FrontChanged("nothing was read since the server started", unseen=True)
             guard.check_still_front(seen["front"], now, memory()[1].last(now))
         except guard.FrontChanged as e:
+            if tab_only and not e.tab:
+                return
             raise ScreenError(*guard.refusal(e)) from None
 
     def apps_area(frame: Frame) -> Box | None:
@@ -1612,8 +1615,12 @@ def build_server(
         ex = SessionExecutor(session, window_title, do_trace(title, holder, results), place_app)
         holder.append(ex)
         if not dry_run:
+            # An action that starts by bringing its app forward and checking it is there
+            # does not depend on which window the caller last saw.
+            first = a.steps[0] if a.steps else None
+            own = first is not None and first.kind == "focus" and bool(first.params.get("switch"))
             try:
-                still_front(screen.frame(window_title)[1])
+                still_front(screen.frame(window_title)[1], tab_only=own)
             except ScreenError as e:
                 trace.record("do", title, keys=a.id, result=e.code)
                 raise
