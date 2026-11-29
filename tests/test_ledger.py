@@ -386,3 +386,18 @@ def test_an_unknown_screen_between_two_looks_at_one_app_writes_nothing(tmp_path:
     o.saw(Sight("generic", "screen"))
     o.saw(Sight("browser", "page", title="Tide tables", host="tides.example"))
     assert [e.get("title") for e in s.entries()] == ["Tide tables"]
+
+
+def test_the_file_goes_when_its_server_starts_and_when_it_stops(tmp_path: Path) -> None:
+    left = Ledger(tmp_path, watch=False)
+    assert left.store.add({"kind": "focus", "app": "terminal"})
+    # one verb reading the ledger leaves it; a server starting removes what a killed one left
+    assert Ledger(tmp_path, watch=False).store.entries()
+    book = Ledger(tmp_path)
+    assert book.store.entries() == [] and not book.store.path.exists()
+    assert book.store.add({"kind": "focus", "app": "teams"}) and book.store.path.exists()
+    book.close()
+    assert not book.store.path.exists()
+    # a look still under way writes nothing back
+    assert not book.store.add({"kind": "focus", "app": "outlook"})
+    assert not book.store.path.exists()

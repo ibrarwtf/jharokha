@@ -68,9 +68,10 @@ def main() -> None:
         "--ledger",
         metavar="DIR",
         type=Path,
-        help="keep a rolling record of what the session showed in DIR (focus, commands, "
-        "messages, mails, jharokha's own jobs) for jharokha_recent; a file PAUSE there "
-        "pauses it; it holds real names, keep it out of the repo; off by default",
+        help="keep a record of what the session showed in DIR while the server runs (focus, "
+        "commands, messages, mails, jharokha's own jobs) for jharokha_recent; removed when "
+        "the server starts and stops; a file PAUSE there pauses it; it holds real names, "
+        "keep it out of the repo; off by default",
     )
     p.add_argument(
         "--ledger-hours",
@@ -148,17 +149,26 @@ def main() -> None:
 
         catalog = _catalog(args.apps)
         acts = _actions(args.apps)
-        build_server(
-            source,
-            args.allow_input,
-            catalog,
-            trace,
-            acts,
-            args.window_title,
-            args.capture,
-            keep,
-            _ledger(args, watch=True),
-        ).run("stdio")
+        ledger = _ledger(args, watch=True)
+        if ledger is not None:
+            import atexit
+
+            atexit.register(ledger.close)
+        try:
+            build_server(
+                source,
+                args.allow_input,
+                catalog,
+                trace,
+                acts,
+                args.window_title,
+                args.capture,
+                keep,
+                ledger,
+            ).run("stdio")
+        finally:
+            if ledger is not None:
+                ledger.close()
         return
     if args.cmd == "recent" and args.ledger is None:
         sys.exit("bad_argument: recent reads the ledger: pass --ledger DIR.")

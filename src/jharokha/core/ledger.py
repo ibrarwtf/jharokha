@@ -25,7 +25,9 @@ during a look has the look stop at its next step.
 Storage is one JSON lines file, ledger.jsonl: appended to, read whole (a day is a few
 hundred kilobytes), and rewritten without the entries past the retention time. A file
 `PAUSE` in the directory pauses it without a restart: nothing is read or written while
-it is there, and one gap entry says so afterwards."""
+it is there, and one gap entry says so afterwards. The file lives as long as the server
+that writes it: removed when that server starts and when it stops, so what a screen showed
+is never left on disk for a later run."""
 
 from __future__ import annotations
 
@@ -92,8 +94,19 @@ class Store:
         self._keys: set[str] = set()
         self._paused_at: float | None = None
         self._expired_at = 0.0
+        self._closed = False
         self.dir.mkdir(parents=True, exist_ok=True)
         self.expire()
+
+    def clear(self, close: bool = False) -> None:
+        """Removes the file; with close, nothing is written after it either (a look that
+        was under way when the server stopped would put the file back)."""
+        with self._lock:
+            self._closed = self._closed or close
+            self._keys.clear()
+            for path in (self.path, self.path.with_suffix(".tmp")):
+                with contextlib.suppress(OSError):
+                    path.unlink(missing_ok=True)
 
     def paused(self) -> bool:
         """Whether the PAUSE file is there; leaving the pause writes one gap entry."""
@@ -102,7 +115,7 @@ class Store:
             now = self.clock()
             if on and self._paused_at is None:
                 self._paused_at = now
-            elif not on and self._paused_at is not None:
+            elif not on and self._paused_at is not None and not self._closed:
                 self._write({"t": now, "kind": "gap", "from": self._paused_at})
                 self._paused_at = None
         return on
@@ -112,6 +125,8 @@ class Store:
         if self.paused():
             return False
         with self._lock:
+            if self._closed:
+                return False
             if key is not None:
                 if key in self._keys:
                     return False
@@ -662,6 +677,16 @@ class Ledger:
         self.gate = Gate()
         self.watch = watch
         self.watcher: Watcher | None = None
+        if watch:
+            # A server killed outright never ran close: its file is still there.
+            self.store.clear()
+
+    def close(self) -> None:
+        """The server is stopping: the watcher ends and the file goes with it."""
+        if self.watcher is not None:
+            self.watcher.stop()
+        if self.watch:
+            self.store.clear(close=True)
 
     def start(self, source: Source, session: Session, window_title: str | None) -> None:
         """Starts the watcher over its own Screen and Session (its own caches, last identity

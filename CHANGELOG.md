@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.42.1
+
+- The ledger lasts only as long as the server that writes it: its file is removed when the server starts (a server killed outright leaves one behind) and when it stops, and nothing is written after that. `jharokha recent` from a shell reads it while the server runs.
+- The skill names `teams.latest`, `outlook.unread` and `jharokha_recent`, and says `browser.goto` needs a tab that shows a page.
+- Type-checks under every supported Python: a thread's row reductions are arrays for an older numpy's stubs.
+
 ## v0.42.0
 
 - `jharokha_act` is checked against the caller's last look: it needs a read or status first and no longer needs `expect`; its reply says whether the screen changed. An input waits for the screen to answer it, not for a fixed time. A raw click on a label that submits needs `allow="irreversible"`, as an action's does.
