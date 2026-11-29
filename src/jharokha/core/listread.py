@@ -42,8 +42,10 @@ Grouping rules, all of them:
   A read marker alone and centred (`Last read`, `New messages`) is no message.
 - entries, mails (a list): a section header (`Today`, `v Chats`, ...) starts a section; the
   rows between are split at the larger of two kinds of step from one row's top to the next
-  (inside an item, between items); with one kind only, each row is an item. Rows are title,
-  subtitle, then text; a date or time at the right edge is the item's time.
+  (inside an item, between items); with one kind only, each row is an item. Where the
+  app draws a divider between items (an inbox) and the pixels are given, the dividers split
+  them instead: a meeting card or a wrapped preview spaces a mail's rows unevenly. Rows are
+  title, subtitle, then text; a date or time at the right edge is the item's time.
 - Names lose avatar initials glued in front (`AA Ana Alder`); a trailing `..`, `...` or `…`
   on a name, title or subtitle is cut off and the item marked truncated.
 
@@ -212,17 +214,19 @@ def items(
     kind: str,
     bubbles: Sequence[Bubble] = (),
     view: Box | None = None,
+    cells: Sequence[Box] = (),
 ) -> list[Item]:
     """The items in the region box: kind is messages (a chat thread), entries (a chat list or
     any list) or mails (an inbox). bubbles: the thread's bubbles from the pixels
     (core.bubbles), for messages; view: the part of box its messages scroll in
-    (core.bubbles.viewport), box itself when not given. See the module docstring for how
-    lines become items."""
+    (core.bubbles.viewport), box itself when not given. cells: for a list, the boxes stacked
+    down the region that the app draws dividers between (core.panes), one item each when
+    rows fall in two or more of them. See the module docstring for how lines become items."""
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {', '.join(KINDS)}, not {kind!r}")
     if kind != "messages":
         rows = _rows(lines, box)
-        return _listed(rows, box, kind) if rows else []
+        return _listed(rows, box, kind, cells) if rows else []
     tinted = [b.box for b in bubbles if b.filled]
     rows = _rows(lines, box, view or box, tinted)
     return _messages(rows, box, bubbles) if rows or bubbles else []
@@ -688,7 +692,21 @@ def _split_gap(gaps: list[int]) -> float:
     return -1.0
 
 
-def _listed(rows: list[_Row], box: Box, kind: str) -> list[Item]:
+def _cell(r: _Row, cells: Sequence[Box]) -> int | None:
+    x, y, w, h = r.box
+    cx, cy = x + w / 2, y + h / 2
+    return next(
+        (i for i, c in enumerate(cells) if c[0] <= cx < c[0] + c[2] and c[1] <= cy < c[1] + c[3]),
+        None,
+    )
+
+
+def _listed(rows: list[_Row], box: Box, kind: str, cells: Sequence[Box] = ()) -> list[Item]:
+    # Dividers the app draws are the items' bounds when they hold the rows; text steps are
+    # only a guess at them.
+    held = [_cell(r, cells) for r in rows]
+    if None in held or len(set(held)) < 2:
+        held = []
     sections: list[str] = []
     gaps: list[int] = []
     prev: _Row | None = None
@@ -709,11 +727,15 @@ def _listed(rows: list[_Row], box: Box, kind: str) -> list[Item]:
     alone = _ALONE * hs[len(hs) // 2] if hs else float("inf")
     groups: list[tuple[str, list[_Row]]] = []
     section, prev = "", None
-    for r, sec in zip(rows, sections, strict=True):
+    for k, (r, sec) in enumerate(zip(rows, sections, strict=True)):
         if sec:
             section, prev = sec, None
             continue
-        if prev is None or _step(prev, r) > split or _step(prev, r) > alone:
+        if held:
+            apart = held[k] != held[k - 1]
+        else:
+            apart = prev is not None and (_step(prev, r) > split or _step(prev, r) > alone)
+        if prev is None or apart:
             groups.append((section, []))
         groups[-1][1].append(r)
         prev = r

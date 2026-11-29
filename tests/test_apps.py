@@ -477,3 +477,46 @@ def test_a_banner_over_the_header_pushes_it_down_a_row():
         'banner = "Join"'
     )
     assert t.apps["x"].views["v"].regions["r"].banner == "Join"
+
+
+def test_an_overlay_region_is_not_left_out_of_the_region_under_it():
+    """A flyout drawn over a list only while open: the list's lines are its own whenever it
+    is closed, so the flyout is not nested in it as a compose box is in a thread."""
+    head = 'format = 1\n[app.crm]\n[[app.crm.cue]]\ntext = "CRM"\n[app.crm.view.main]\n'
+    regions = (
+        "[app.crm.view.main.region.list]\nbox = [0.1, 0.1, 0.5, 0.8]\n"
+        "[app.crm.view.main.region.note]\nbox = [0.1, 0.7, 0.5, 0.1]\n"
+        "[app.crm.view.main.region.menu]\nbox = [0.1, 0.1, 0.3, 0.8]\n"
+    )
+
+    def nested(text: str) -> list[tuple[int, int, int, int]]:
+        cat = apps.catalog(apps.parse(text))
+        return cat.nested("crm", "main", "list", [], {}, 1000, 1000)
+
+    assert nested(head + regions) == [(100, 700, 500, 100), (100, 100, 300, 800)]
+    assert nested(head + regions + "overlay = true\n") == [(100, 700, 500, 100)]
+    with pytest.raises(apps.AppError, match="menu.overlay must be true or false"):
+        apps.parse(head + regions + "overlay = 1\n")
+    cat = apps.catalog()
+    assert cat.nested("outlook", "mail", "list", [], {}, W, H) == []
+
+
+def test_a_growing_region_takes_the_top_of_its_own_pane():
+    """A compose box a draft has grown up over the thread: its border shows as a pane inside
+    the box side to side, and the region's top rises to it. The pane it sits in, wider than
+    the box, and one the size of the view never move it."""
+    head = 'format = 1\n[app.crm]\n[[app.crm.cue]]\ntext = "CRM"\n[app.crm.view.main]\n'
+    region = "[app.crm.view.main.region.note]\nbox = [0.4, 0.8, 0.5, 0.1]\ngrows = true\n"
+    cat = apps.catalog(apps.parse(head + region))
+
+    def placed(panes: list[tuple[int, int, int, int]]) -> tuple[int, int, int, int]:
+        got = cat.region_box("crm", "main", "note", panes, {}, 1000, 1000)
+        assert got is not None
+        return got[0]
+
+    assert placed([]) == (400, 800, 500, 100)
+    assert placed([(405, 600, 490, 280)]) == (400, 600, 500, 300)
+    assert placed([(380, 100, 600, 850)]) == (400, 800, 500, 100)  # the thread's pane
+    assert placed([(405, 100, 490, 860)]) == (400, 800, 500, 100)  # the size of the view
+    with pytest.raises(apps.AppError, match="note.grows must be true or false"):
+        apps.parse(head + region.replace("true", '"up"'))

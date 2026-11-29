@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from jharokha.core import bubbles, listread
+from jharokha.core import bubbles, listread, panes
 from jharokha.core.models import Box, Frame, Line, union
 from jharokha.core.people import People
 from jharokha.core.text import clean, fold, wrap_untrusted
@@ -53,6 +53,11 @@ def items(
     # Left out by moving them off screen, so refs still index the lines given.
     lines = [ln if not any(_inside([ln], b) for b in exclude) else _GONE for ln in lines]
     if reader == "list":
+        if frame is not None and kind == "mails":
+            # An inbox draws a divider under every mail, while a mail's rows are spaced as
+            # unevenly as a meeting card or a wrapped preview makes them.
+            cells = [p for p in panes.panes(frame, box) if p[2] >= box[2] / 2]
+            return listread.items(lines, box, kind, cells=cells)
         found: list[bubbles.Bubble] = []
         view = None
         if frame is not None and kind == "messages":
