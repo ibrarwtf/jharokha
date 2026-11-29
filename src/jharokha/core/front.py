@@ -345,6 +345,18 @@ class Places:
             out.update({app: x for x, (app, _) in self._known.items()})
         return out
 
+    def refutes(self, f: Front | None, frame: Frame | None, app: str, x: int) -> bool:
+        """app's kept picture is surely not the icon at x on f's taskbar: a click there
+        would bring another app forward. False without a picture of app at f's scale, or
+        without a bar to tell the scale by: then nothing is known against x."""
+        if frame is None or f is None or f.x is None or app not in self.env.keys(self.kind(f)):
+            return False
+        x0, y0, w, h = icon_box(f, x)
+        best = self.env.best(
+            self.kind(f), frame, (x0 - PLAY_X, y0 - PLAY_Y, w + 2 * PLAY_X, h + 2 * PLAY_Y)
+        )
+        return best[app][0] < REJECT
+
     def learn(
         self,
         f: Front | None,

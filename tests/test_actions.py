@@ -1523,6 +1523,26 @@ def test_a_terminal_tab_is_selected_by_its_label_and_checked() -> None:
     assert Runner(ex).run(switch, {}).ok and ex.selected == 0
 
 
+def screen(*cards: tuple[Box, int], size: tuple[int, int] = (1200, 1200), bg: int = 32):
+    """A synthetic screen: a plain background and plain cards (box, grey), each with a
+    thumbnail under its title strip, as a taskbar's window picker draws them."""
+    from PIL import Image, ImageDraw
+
+    from jharokha.core.models import Frame
+
+    img = Image.new("RGB", size, (bg, bg, bg))
+    d = ImageDraw.Draw(img)
+    for (x, y, w, h), grey in cards:
+        d.rounded_rectangle((x, y, x + w - 1, y + h - 1), radius=8, fill=(grey, grey, grey))
+        if h > 80:
+            d.rectangle((x + 10, y + 52, x + w - 11, y + h - 11), fill=(90, 120, 160))
+    return Frame(size[0], size[1], img.convert("RGBA").tobytes("raw", "BGRA"), 1, 0.0)
+
+
+def picker_for(icon_x: int, top: int = 76, w: int = 320) -> tuple[Box, int]:
+    return (icon_x - w // 2, top, w, 198), 249
+
+
 def test_a_taskbar_window_picker_gives_its_titles_and_only_them() -> None:
     from jharokha.core.models import Line, Word
 
@@ -1533,8 +1553,10 @@ def test_a_taskbar_window_picker_gives_its_titles_and_only_them() -> None:
             " ".join(w.text for w in ws), (x0, 96, ws[-1].box[0] + ws[-1].box[2] - x0, 14), ws
         )
 
-    def snap(*lines: Line) -> Snapshot:
-        return Snapshot(1, (1200, 1200), list(lines), "teams", "chat")
+    card = screen(picker_for(426))
+
+    def snap(*lines: Line, frame=card) -> Snapshot:  # noqa: ANN001
+        return Snapshot(1, (1200, 1200), list(lines), "teams", "chat", frame=frame)
 
     icon = (426, 30)
     header = ln(("Ana", 600), ("Alder", 640))  # the app's own text in the band
@@ -1545,14 +1567,101 @@ def test_a_taskbar_window_picker_gives_its_titles_and_only_them() -> None:
         b.text,
     ]
     # left open under the pointer: old lines count when named, or all cut with an ellipsis
-    assert not actions.picked(snap(header, a, b), snap(header, a, b), icon)  # one not cut
+    plain = ln(("Weekly", 467), ("notes", 514))
+    assert not actions.picked(snap(header, a, plain), snap(header, a, plain), icon)  # one not cut
+    # the app's own text beside the card is not on it
+    assert len(actions.picked(snap(header, a, b), snap(header, a, b), icon)) == 2
     assert not actions.picked(snap(header), snap(header), icon)  # never the app's text
     assert not actions.picked(snap(header), snap(header), icon)
     # two titles OCR read as one line over a dark terminal are two targets
     joined = ln(("Team-report...", 195), ("TKT0001234...", 357))
-    got = actions.picked(snap(), snap(joined), (317, 30))
+    over = screen(picker_for(317))
+    got = actions.picked(snap(frame=over), snap(joined, frame=over), (317, 30))
     assert [t.text for t in got] == ["Team-report...", "TKT0001234..."]
     assert got[1].box[0] == 357
+    # at the screen's edge the card is pushed in, off its icon's centre
+    edge = screen(((4, 76, 320, 198), 249))
+    near = ln(("Draft...", 60), ("Plan...", 220))
+    assert len(actions.picked(snap(frame=edge), snap(near, frame=edge), (90, 30))) == 2
+    # the pointer on one window's tile lightens it: still one card
+    lit = screen(picker_for(426), ((426, 76, 160, 198), 253))
+    assert len(actions.picked(snap(header, frame=lit), snap(header, a, b, frame=lit), icon)) == 2
+
+
+def test_new_text_at_a_taskbar_icon_with_no_picker_card_is_no_picker() -> None:
+    """A click on an icon that brought no picker, but a window, its tab titles or its
+    lines, near the icon: nothing there is a title to click."""
+    from jharokha.core.models import Line, Word
+
+    def ln(text: str, x: int, y: int = 96) -> Line:
+        return Line(text, (x, y, 7 * len(text), 14), (Word(text, (x, y, 7 * len(text), 14)),))
+
+    def snap(*lines: Line, frame) -> Snapshot:  # noqa: ANN001
+        return Snapshot(1, (1200, 1200), list(lines), "browser", "page", frame=frame)
+
+    icon = (426, 30)
+    titles = [ln("Calendar - l...", 305), ln("Weekly notes...", 467)]
+    # plain background: the same titles without a card under them
+    bare = screen()
+    assert not actions.picked(snap(frame=bare), snap(*titles, frame=bare), icon)
+    # a window's tab strip just under the bar: plain, but short and off the icon's centre
+    tabs = screen(((250, 64, 300, 44), 51))
+    tab = [ln("Report - Browser", 280, 78)]
+    assert not actions.picked(snap(frame=tabs), snap(*tab, frame=tabs), icon)
+    # a light editor window come up over the icon: its lines are no titles
+    editor = screen(size=(1200, 1200), bg=255)
+    line = [ln("print(total)", 300)]
+    assert not actions.picked(snap(frame=editor), snap(*line, frame=editor), icon)
+    # a card that belongs to no icon here (a dialog, another app's picker)
+    aside = screen(picker_for(700))
+    there = [ln("Notes...", 600), ln("Plan...", 760)]
+    assert not actions.picked(snap(frame=aside), snap(*there, frame=aside), icon)
+    # without the pixels a picker cannot be told from a window
+    assert not actions.picked(
+        snap(frame=None), Snapshot(1, (1200, 1200), titles, "teams", "chat"), icon
+    )
+
+
+@dataclass
+class Picker(Scripted):
+    """A click on the browser's taskbar icon brings no window forward: it shows a picker
+    of the browser's windows when card is set, else only a light window that came up
+    there with a line of text near the icon. A click on a picker title brings it."""
+
+    card: bool = False
+    shown: bool = False
+
+    def read(self) -> Snapshot:
+        lines = lines_for([("Search", 10, 10)])
+        frame = screen(bg=240)
+        if self.shown and self.card:
+            lines = lines_for([("Report...", 340, 96), ("Notes...", 500, 96)])
+            frame = screen(picker_for(426), bg=240)
+        elif self.shown:
+            lines = lines_for([("Notes - Editor", 300, 96)])
+        return replace(super().read(), size=(1200, 1200), lines=lines, frame=frame)
+
+    def click(self, x: int, y: int, button: str = "left", double: bool = False) -> None:
+        self.inputs.append(f"click {x},{y}")
+        self.fid += 1
+        if (x, y) == (426, 30):
+            self.shown = True
+        elif self.shown and self.card and 70 < y < 130:
+            self.app, self.shown = "browser", False
+
+
+def test_a_focus_click_that_shows_no_picker_sends_nothing_more_and_fails():
+    switch = actions.builtin()["browser.switch"]
+    spots = {"session.taskbar.browser": (426, 30)}
+    ex = Picker({}, "teams", spots=spots)
+    r = Runner(ex).run(switch, {})
+    assert ex.inputs == ["click 426,30", "click 426,30"]  # the icon only, never the window
+    assert not r.ok and "switching to browser" in r.failed["reason"]  # type: ignore[index]
+    ex = Picker({}, "teams", spots=spots, card=True)
+    r = Runner(ex).run(switch, {"window": "Notes"})
+    assert r.ok, r.failed
+    assert ex.inputs[0] == "click 426,30" and ex.inputs[-1] == "click 528,102"
+    assert r.fields["window"] == "Notes..."
 
 
 def test_a_collect_stitches_a_threads_screens_by_their_pixels():

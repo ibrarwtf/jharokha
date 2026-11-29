@@ -293,6 +293,14 @@ def test_a_spot_as_a_slot_is_the_nth_taskbar_icon_wherever_it_moved():
     spots = s.spots(Where(_taskbar(wide), None, [], []), None)  # type: ignore[arg-type]
     assert spots["session.taskbar.teams"][0] == 480
     assert spots["session.taskbar.outlook"] == (535, spots["session.taskbar.teams"][1])
+    # a measured spot over an icon the app's own picture surely is not: no spot, so no
+    # click brings another app forward; a place learnt this run is not second-guessed
+    s.placed = lambda _f: {"outlook": 535}
+    s.refuted = lambda _f, app, x: app == "teams" and x == wide[2]
+    spots = s.spots(Where(_taskbar(wide), None, [], []), None)  # type: ignore[arg-type]
+    assert "session.taskbar.teams" not in spots and "session.taskbar.start" in spots
+    s.refuted = lambda _f, app, x: True
+    assert "session.taskbar.outlook" in s.spots(Where(_taskbar(wide), None, [], []), None)  # type: ignore[arg-type]
 
 
 OUTLOOK_PANES = [(0, 0, W, 59), (0, 59, 60, 1062), (60, 103, 1068, 56)]

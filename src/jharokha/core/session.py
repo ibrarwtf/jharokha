@@ -111,6 +111,8 @@ class Session:
         # The x of each app's taskbar icon as learnt this run (core.front.Places.where): it
         # replaces the app's measured `taskbar.<app>` spot, which goes stale when icons move.
         self.placed: Callable[[Frame], dict[str, int]] | None = None
+        # Whether an app's kept icon picture is surely not at x (core.front.Places.refutes).
+        self.refuted: Callable[[Frame, str, int], bool] | None = None
         # A grid calibrated from the pixels, per app, view, region, window size and box, kept
         # once it was measured on three rows of text or more; and the last read of each, so
         # only rows whose pixels changed are read again.
@@ -242,6 +244,13 @@ class Session:
                     out[k] = (x + w // 2, y + h // 2)
             for name, x in placed.items():
                 out[f"{TASKBAR}.{name}"] = (x, bar[0][1] + bar[0][3] // 2)
+        if self.refuted is not None:
+            # A measured spot whose icon moved away (its app's icon not found where it is
+            # now) can sit on another app's icon: a click would bring that one forward.
+            for k in [k for k in out if k.startswith(f"{TASKBAR}.")]:
+                name = k.removeprefix(f"{TASKBAR}.")
+                if name not in placed and self.refuted(f, name, out[k][0]):
+                    del out[k]
         if found is not None:
             # A taskbar spot off the bar found on screen would click into an app: none.
             x0, y0, bw, bh = found.box
