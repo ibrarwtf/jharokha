@@ -318,3 +318,66 @@ def test_a_grid_read_that_finds_no_text_where_ocr_did_keeps_ocrs_lines():
     s._stores[(PITCH, CW)] = glyphs.Store()  # pyright: ignore[reportPrivateUsage]
     got = s._by_cells(_where(f, lines), "body", BOX, apps.Grid())  # pyright: ignore[reportPrivateUsage]
     assert got is None  # shape() then snaps Windows OCR's words to the grid
+
+
+SET_UP = [*ALPHA_ROWS, "JK7 2026-01-02 03:04:05 True 0 C:\\x", ">"]
+"""The screen terminal.setup leaves: the alphabet, its first state row and the input row."""
+
+
+def _sparse(rows_: list[str]) -> tuple[Frame, list]:
+    """rows_ at the top of the box, and under them, as a terminal draws them over a bar: a
+    rule across the box's foot and a scrollbar's two arrows alone at its right edge."""
+    from jharokha.core.models import Line
+
+    frame = draw(rows_)
+    px = np.frombuffer(frame.bgra, np.uint8).reshape(H, W, 4).copy()
+    px[H - 1, :, :3] = (60, 60, 60)
+    for y in (OY + 2, H - 30):
+        px[y : y + 8, W - 12 : W - 4, :3] = (150, 150, 150)
+    lines = [
+        Line(t, (OX, OY + r * PITCH + 1, CW * len(t), PITCH - 3), ()) for r, t in enumerate(rows_)
+    ]
+    return Frame(W, H, px.tobytes(), 2, frame.ts), lines
+
+
+def test_a_rule_and_a_lone_mark_at_the_right_edge_are_not_rows_of_text():
+    """A rule under the box (a bar's edge) and a scrollbar's arrow far below the last row
+    weigh, on a screen of four rows, as much as those rows in the pitch's measure: they can
+    put it at nearly twice its size."""
+    from jharokha.core import rows
+
+    ink = np.zeros((300, 200), bool)
+    ink[10:25, 5:120] = True  # rows of text
+    ink[40:55, 5:90] = True
+    ink[299, :] = True  # a rule
+    ink[250:258, 190:198] = True  # an arrow, alone at the right edge
+    out = rows._no_marks(ink, 15.0)  # noqa: SLF001
+    assert out[10:55].sum() == ink[10:55].sum() and not out[56:].any()
+    ink[70:85, 5:198:3] = True  # a row of text that runs to the edge: the mark stays
+    assert rows._no_marks(ink, 15.0)[250:258].any()  # noqa: SLF001
+
+
+def test_the_screen_setup_leaves_measures_its_pitch_and_teaches_the_alphabet():
+    from jharokha.core import rows
+
+    frame, lines = _sparse(SET_UP)
+    g = rows.calibrate(frame, lines, BOX)
+    assert g is not None and g.pitch == pytest.approx(PITCH, abs=0.5)
+    store = glyphs.learn_fitted(frame, g, BOX)
+    assert len(store) == 94 and store.grid is not None
+    assert glyphs.read(frame, store.grid, BOX, store).texts[2] == SET_UP[2]
+
+
+def test_a_grid_no_glyphs_were_learned_on_is_measured_again_on_the_next_frame():
+    """A grid measured wrong on a sparse screen and kept cut every later frame across two
+    rows, the setup's alphabet included, so no glyphs could ever be learned for it."""
+    from jharokha.core import apps
+    from jharokha.core.session import Session, _grid_key
+
+    s = Session(_Engine(), apps.load(None))  # type: ignore[arg-type]
+    frame, lines = _sparse(SET_UP)
+    at = _where(frame, lines)
+    wrong = replace(GRID, pitch=2.0 * PITCH + 2)
+    s._grids[_grid_key(at, "body", BOX)] = wrong  # pyright: ignore[reportPrivateUsage]
+    g = s._grid(at, "body", BOX, apps.Grid())  # pyright: ignore[reportPrivateUsage]
+    assert g is not None and g.pitch == PITCH

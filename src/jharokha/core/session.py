@@ -358,16 +358,24 @@ class Session:
 
     def _grid(self, at: Where, name: str, box: Box, cal: apps.Grid) -> rows.Grid | None:
         """The grid of region name on this frame: the one the glyphs were learned on while
-        they fit; else from calibration, else measured once from the pixels, snapped to
-        whole pixels and kept. A read whose cells nearly all sit far from the templates
-        means the grid is off (a zoom step, a resize), and it is searched back onto them."""
+        they fit; else from calibration, else measured from the pixels, snapped to whole
+        pixels and kept (and used again once glyphs are known for it). A read whose cells
+        nearly all sit far from the templates means the grid is off (a zoom step, a
+        resize), and it is searched back onto them."""
         f = at.frame
         key = _grid_key(at, name, box)
-        g = rows.measured(box, cal.pitch, cal.char_width, cal.origin) or self._grids.get(key)
+        g = rows.measured(box, cal.pitch, cal.char_width, cal.origin)
+        kept = self._grids.get(key)
+        if g is None and kept is not None and self._stores.get(glyphs.store_key(kept)):
+            g = kept
         if g is None:
+            # A grid no glyphs were learned on is measured again on every frame until they
+            # are: one measured wrong on a sparse screen (a pitch twice the row's) and kept
+            # would cut every later frame across two rows, the setup's alphabet included,
+            # and nothing could learn the font again.
             g = rows.calibrate(f, at.lines, box)
             if g is None:
-                return None
+                return kept
             # Kept across the region's width: each read ends it at that frame's text edge,
             # which a scrollbar appearing later or a mark going away moves.
             g = glyphs.snapped(glyphs.refine(f, rows.spanning(g, box), box))
@@ -434,6 +442,12 @@ class Session:
             if g is None:
                 continue
             store = glyphs.learn_fitted(f, rows.bounded(g, f, placed[0]), placed[0])
+            fresh = rows.calibrate(f, at.lines, placed[0]) if store.grid is None else None
+            if fresh is not None and glyphs.store_key(fresh) != glyphs.store_key(g):
+                # The grid in use belongs to another font's glyphs (a zoom step since):
+                # the alphabet is looked for on the grid this frame measures.
+                fresh = glyphs.snapped(glyphs.refine(f, rows.spanning(fresh, placed[0]), placed[0]))
+                store = glyphs.learn_fitted(f, rows.bounded(fresh, f, placed[0]), placed[0])
             if store.grid is not None:
                 # The grid the glyphs fit is the region's from now on, its pitch included.
                 self._stores[glyphs.store_key(store.grid)] = store
