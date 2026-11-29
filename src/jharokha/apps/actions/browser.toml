@@ -8,6 +8,9 @@ format = 1
 summary = "Bring the browser forward and go to a URL through its address bar."
 args.url = { type = "text", max_len = 2000, pattern = '(https?://)?([\w-]+\.)+[A-Za-z]{2,}(:\d+)?(/\S*)?' }
 
+# TODO: an empty new tab has no page text and no URL in its bar, so it is not read as the
+# browser and this step fails with the unrecognised screen in front, unless the browser's
+# taskbar place was learnt earlier in the run. Recognise the new tab by its tab strip.
 [[action.browser.goto.step]]
 do = "focus"
 switch = true

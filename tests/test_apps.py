@@ -414,7 +414,7 @@ def test_regions_take_the_pane_under_their_point_else_their_box():
 
 
 def test_a_renamed_terminal_tab_with_no_prompt_is_the_terminal_by_its_tab_strip():
-    """Tabs called `workbench` and `run-manually`, after a cls or with a program running: no
+    """Tabs called `workbench` and `deploy`, after a cls or with a program running: no
     `PowerShell` and no prompt on screen, which left the terminal under the input guard's
     0.6 and every input refused, even a click on another tab. The tab strip's colour above
     the body's makes it the terminal, also with the session's taskbar at the top, which

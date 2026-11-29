@@ -1611,7 +1611,7 @@ def test_a_terminal_tab_is_selected_by_its_label_and_checked() -> None:
     assert Runner(ex).run(switch, {"window": "clau"}).ok and ex.selected == 0
     # no such tab: the labels seen, nothing clicked
     n = len(ex.inputs)
-    r = Runner(ex).run(switch, {"window": "run-manually"})
+    r = Runner(ex).run(switch, {"window": "deploy"})
     assert not r.ok and r.failed and r.failed["code"] == "not_found" and len(ex.inputs) == n
     assert r.failed["candidates"] == labels
     # two tabs alike: nothing picked

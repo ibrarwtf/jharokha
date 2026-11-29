@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.42.0
+
+- `jharokha_act` is checked against the caller's last look: it needs a read or status first and no longer needs `expect`; its reply says whether the screen changed. An input waits for the screen to answer it, not for a fixed time. A raw click on a label that submits needs `allow="irreversible"`, as an action's does.
+- New browser actions: `browser.click {text, near, nth, expect}` (says what it clicked and whether the page changed), `browser.fill {field, text}` (types into the field named by its label or placeholder and reads the text back; never presses Enter), `browser.read {pages}` (the page's text over several screens, each line once) and `browser.table {start}` (a table or grid as header and rows).
+- `browser.goto` presses Enter only once the address typed shows in the bar and fails `not_landed` otherwise; before, Enter on a bar the keys had not reached loaded again what it held and the action reported success.
+- Known limit: `browser.goto` from an empty new tab fails with the unrecognised screen in front unless the browser's taskbar place was learnt earlier in the run. Go from a tab that shows a page.
+- Taskbar icons are found again by their pictures wherever they sit: the session's fixed pictures are learnt from the screen and kept in one file per window. An action's focus step takes the app the taskbar place names over what the screen's text reads as.
+- Teams threads are read by their bubbles: the filled or bordered rectangles are the message boundaries, notices outside a bubble stand alone and a quote ends with its box. A scrolled thread's screens are joined by how far the pixels moved, each bubble read once from the screen that shows it whole.
+- New `--ledger DIR` and `jharokha_recent`: an opt-in, read-only record of what the session showed while the server runs (the app in front, commands a prepared terminal ended, Teams messages seen, jharokha's own inputs), so an agent asks what happened since a time instead of reading the screen again.
+- A terminal's character grid is measured on a screen of only two rows, and the first `terminal.setup` learns the font on a sparse screen.
+- A wheel event waits for the pointer's move to reach the session, so a scroll turns the region under the point asked for, not the one the pointer was parked over.
+- A click on a taskbar picker's title happens only on a picker card; an action that brings its own app forward is not refused for the window in front.
+
 ## v0.41.0
 
 - New `teams.send {chat}`: sends what the chat's compose box holds by its Send button, with `allow="irreversible"`, and types nothing. It refuses another chat in front or an empty box, and reports sent once the box is empty and the text shows in the thread. Drafting and sending are now two actions: `teams.draft` only types.
