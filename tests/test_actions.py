@@ -556,11 +556,16 @@ def test_a_chat_name_matches_without_its_accents_and_never_a_group_that_lists_it
     for group in ("Bo Lindqvist, +2", "Bo Lindq…, +2", "Bo Lindq… ,", "Bo Lindqvist and Cy North"):
         assert not name_on(lines_for([(group, 0, 0)]), "Bo Lindqvist"), group
         assert not name_on(lines_for([(group, 0, 0)]), "bo", PEOPLE), group
-    # Nor a group the person's chat, a group of another count, or one cut to its first
-    # name, which other groups share.
+    # Nor a group the person's chat, nor a group showing as many names with another count.
     assert not name_on(lines_for([("Ana Ald…", 0, 0)]), "Ana Alder, +2")
     assert not name_on(lines_for([("Ana Ald…, +3", 0, 0)]), "Ana Alder, +2")
-    assert not name_on(lines_for([("Ana Ald…, +2", 0, 0)]), "Ana Alder and Ben Brook")
+    # A header cut shorter than the list entry shows the names it keeps, in order, and
+    # counts the rest its own way.
+    assert name_on(lines_for([("Ana Ald…, +2", 0, 0)]), "Ana Alder and Ben Brook")
+    assert name_on(lines_for([("Ana Ald… , +4", 0, 0)]), "Ana Alder, Ben Brook, +3")
+    assert name_on(lines_for([("Ana Alder, Ben Br…, +3", 0, 0)]), "Ana Alder, Ben Brook, +3")
+    assert not name_on(lines_for([("Ana Alder, Cy Nor…, +3", 0, 0)]), "Ana Alder, Ben Brook, +3")
+    assert not name_on(lines_for([("Ben Bro…, +2", 0, 0)]), "Ana Alder and Ben Brook")
     bo = people.parse({"people": {"bo": {"names": ["Bo Lindqvist"]}}})
     assert bo.chat_in("Bo Lindqvist, Cy North, +4") == ""
 

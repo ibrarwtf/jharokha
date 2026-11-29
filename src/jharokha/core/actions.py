@@ -2556,6 +2556,8 @@ _CUT_DOT = re.compile(r"(\w)\.(\s*,?\s*\+\d)")
 # A group's count after its cut name; OCR may lose the count and keep its comma.
 _COUNT = re.compile(r"^,?\s*\+(\d+)|^,")
 _PLUS = re.compile(r"\+\s*(\d+)\s*$")
+_NAMES = re.compile(r",|\s(?:and|&)\s", re.IGNORECASE)  # between a group's listed names
+_MIN_CUT = 4  # characters a cut name must keep to start a listed one
 NAME_RATIO = 0.85  # how alike a name and what a header shows of it must read
 
 
@@ -2566,9 +2568,11 @@ def name_on(lines: list[Line], want: str, people: People | None = None) -> bool:
     want an id of the people map is the chat it names, shown under any of that chat's names
     (core.people: cut in the middle, `Ana Ald…, +2`), and not a chat whose name only starts
     the same. A person's name is not shown by a group's header that lists them, nor a
-    group's by a person's, nor by a header with another count; a group the list names by
-    its members (`Ana and Ben`) is not shown by a header cut to the first and a count
-    (`Ana…, +2`), which other groups share: name it by an id of the people map instead."""
+    group's by a person's, nor by a header with another count after as many names; a group
+    the list names by its members, or by some and a count, is shown by a header cut shorter
+    (`Ana Al…, +2` for `Ana Alder and Ben Brook`, `Ana Al…, +4` for `Ana Alder, Ben, +3`)
+    when every name it shows starts the list's names in order: such a header counts the
+    rest, and not always as the list entry does."""
     if people and (cid := people.chat_of(want)):
         return any(people.chat_in(row) == cid for row in row_texts(lines))
     w = _compact(want)
@@ -2576,6 +2580,8 @@ def name_on(lines: list[Line], want: str, people: People | None = None) -> bool:
         return True
     group = lists(want)
     count = m.group(1) if (m := _PLUS.search(want)) else None
+    names = [_compact(n) for n in _NAMES.split(_PLUS.sub("", want))]
+    names = [n for n in names if n]
     for row in row_texts(lines):
         # A header's tabs carry counts of their own (`Files +4`): a count alone does not
         # make a row a group's.
@@ -2595,10 +2601,15 @@ def name_on(lines: list[Line], want: str, people: People | None = None) -> bool:
             if not cut and j < len(tokens) - 1:
                 continue  # a cut name ends at its ellipsis, a whole one anywhere
             # What follows a cut name says whose it is: a comma or a count a group's, which
-            # a person's chat starting the same is not; another count another group.
+            # a person's chat starting the same is not; another count, after as many names
+            # as the list entry shows, another group. A header cut shorter than the entry
+            # counts more of the rest.
             after = _COUNT.match(" ".join(tokens[j + 1 : j + 3]))
             shown = after.group(1) if after else None
-            if cut and (bool(after) != group or (count and shown and shown != count)):
+            if cut and bool(after) != group:
+                continue
+            many = " ".join(tokens[: j + 1]).count(",") + 1 >= len(names)
+            if cut and count and shown and shown != count and many:
                 continue
             for i in range(j + 1):
                 got = _compact(" ".join(tokens[i : j + 1]))
@@ -2608,7 +2619,22 @@ def name_on(lines: list[Line], want: str, people: People | None = None) -> bool:
                     return True
                 if cut and len(got) >= max(4, len(w) // 2) and w.startswith(got):
                     return True
+                if cut and group and _starts_list(" ".join(tokens[i : j + 1]), names):
+                    return True
     return False
+
+
+def _starts_list(shown: str, names: list[str]) -> bool:
+    """Whether a group header cut short (`Ana Alder, Be…`) shows the first of names, the
+    list's own, in order: the whole ones alike, the cut one the start of its name."""
+    parts = [_compact(p) for p in shown.split(",")]
+    if not parts or not all(parts) or len(parts) > len(names):
+        return False
+    *whole, last = parts
+    for got, name in zip(whole, names, strict=False):
+        if difflib.SequenceMatcher(None, got, name, autojunk=False).ratio() < NAME_RATIO:
+            return False
+    return len(last) >= _MIN_CUT and names[len(whole)].startswith(last)
 
 
 def _seen(it: Any) -> str:
