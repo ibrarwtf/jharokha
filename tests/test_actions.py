@@ -1178,6 +1178,52 @@ def test_a_long_read_back_narrows_its_overshoot_before_collecting():
     assert len(collect) <= 5, (len(collect), ex.reads)
 
 
+class TallMessageThread(LongThread):
+    """LongThread with message 39 thirty rows long: more than a screen with no time on it,
+    just above the first message asked for."""
+
+    def __init__(self, at: str = "message 39") -> None:
+        super().__init__()
+        i = self.rows.index(at)
+        self.rows[i : i + 1] = [f"{at} row {k}" for k in range(30)]
+
+
+def test_a_narrowing_probe_inside_a_message_taller_than_a_screen_goes_on():
+    """A probe that lands inside a message with no time on screen says neither way; undone
+    as a miss, the collect would start a stride above the edge and read every screen of it
+    on its way down."""
+    ex = TallMessageThread()
+    r = Runner(ex).run(actions.builtin()["teams.messages"], {"from": "08:00", "to": "08:30"})
+    assert r.ok, r.failed
+    texts = [m["text"] for m in r.items["messages"]]
+    assert texts[0] == "message 40" and texts[-1] == "message 50"
+    collect = [i for i in ex.inputs if i == "scroll -7"]
+    assert len(collect) <= 4, (len(collect), ex.inputs)
+
+
+def test_a_stitched_list_ends_at_a_short_move_then_none():
+    assert actions._ran_out([266, 219, 0])
+    assert not actions._ran_out([266, 266, 0])  # a whole stride: maybe more to come
+    assert not actions._ran_out([None, 219, 0])
+    assert not actions._ran_out([219, 0])
+
+
+def test_an_app_in_front_without_its_ready_cue_is_not_waited_for_long():
+    """A draft hides Teams' compose placeholder, its ready cue, for good: the app already in
+    front gets a moment, not the step's whole timeout."""
+    a = one('[[action.teams.a.step]]\ndo = "focus"\nview = "chat"\ntimeout_s = 20', "teams")
+
+    class Draft(Scripted):
+        def read(self) -> Snapshot:
+            return replace(super().read(), ready=False)
+
+    ex = Draft({"teams": [("Ana Silva", 10, 10)]}, "teams")
+    r = Runner(ex).run(a, {})
+    assert r.ok, r.failed
+    assert ex.t <= actions.READY_IN_FRONT_S + 0.5
+    assert "not shown ready" in r.steps[0].note
+
+
 def test_teams_latest_reads_the_last_n_without_scrolling_back():
     thread = [
         ("Ana Silva  7:05", 10, 30),

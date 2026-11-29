@@ -1071,6 +1071,11 @@ def _timed(items: list[Item], now: datetime) -> Iterable[tuple[Item, tuple[datet
             yield it, at
 
 
+def dated(items: list[Item], now: datetime) -> bool:
+    """Whether any item has a time, its own or the one before it's."""
+    return next(iter(_timed(items, now)), None) is not None
+
+
 def _cmp(at: tuple[datetime, bool], start: tuple[datetime, bool]) -> int:
     """-1, 0 or 1 as at is before, at or after start; by day without a clock on either."""
     (dt, clock), (st, st_clock) = at, start

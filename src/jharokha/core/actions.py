@@ -468,6 +468,7 @@ def load(*texts: str) -> dict[str, Action]:
 PICKER_BAND = (12, 110)  # px past the taskbar icon's centre where a window picker's titles sit
 PICKER_REACH = 420  # px left and right of the icon a picker's titles reach
 PICKER_FADE_S = 0.5  # s a taskbar window picker takes to open or close
+READY_IN_FRONT_S = 1.0  # s an app found in front gets to show its ready cue
 
 
 def picked(before: Snapshot, after: Snapshot, icon: tuple[int, int]) -> list[Line]:
@@ -962,10 +963,14 @@ class Runner:
         if snap.ready is False:
             # Its ready cue can be hidden for good (a draft over Teams' compose placeholder):
             # the wait gives a loading view its time, and the steps after check their own.
+            # An app already in front and showing its view is rarely still loading: a hidden
+            # cue there is mostly a draft, and waiting out the step's timeout for it would
+            # be a loss on every call.
+            wait = s.timeout_s if switched else min(s.timeout_s, READY_IN_FRONT_S)
             try:
-                self._until({"ready": True}, s.timeout_s, f"{app} {snap.view} to load")
+                self._until({"ready": True}, wait, f"{app} {snap.view} to load")
             except _Fail:
-                note += f", not shown ready after {s.timeout_s:g} s"
+                note += f", not shown ready after {wait:g} s"
         if (label := str(p.get("tab") or "")) and choice is None:
             note += f", {self._tab(label)}"
         return note
@@ -1381,6 +1386,7 @@ class Runner:
         # A thread's screens joined by how far the pixels moved (core.stitch); other lists,
         # or a source without pixels, merged by their items' text.
         joined: stitch.Stitch | None = None
+        moved: list[int | None] = []  # how far each screen's pixels moved from the one before
         last_seen: tuple[str, ...] | None = None
         n = still = last = 0  # last: the stride scrolled last
         waited = False
@@ -1400,7 +1406,7 @@ class Runner:
                 if joined is None:
                     box = self._box(snap, p["region"])
                     joined = stitch.Stitch(box, self._inner(snap, p), up=ticks > 0)
-                joined.add(snap.frame, self._pool(snap, p))  # type: ignore[arg-type]
+                moved.append(joined.add(snap.frame, self._pool(snap, p)))  # type: ignore[arg-type]
                 gaps = joined.gaps
             elif p.get("collect"):
                 its = self._items(snap, p)
@@ -1417,6 +1423,12 @@ class Runner:
             # further can hold until.
             if p.get("end") and self._check(p["end"], snap)[0]:
                 why = "the list's end"
+                break
+            # Toward the newest end, which is all there: a scroll that moved less than the
+            # one before and then one that moved nothing is that end, without the further
+            # looks unchanged text needs.
+            if ticks < 0 and _ran_out(moved):
+                why = "the list stopped moving: its newest end"
                 break
             # A list that loads more as it nears its end holds still while it loads (a Teams
             # thread fetching older messages), so a list that stops moving is no proof of its
@@ -1480,28 +1492,54 @@ class Runner:
         self, snap: Snapshot, p: dict[str, Any], until: Any, stride: int, least: int
     ) -> int:
         """Back down after a doubling stride overshot: until held after it, not before it,
-        so its edge lies within the stride. Half the stride back, kept while until still
-        holds, undone when not; then half that, down to least. The reads that follow (a
-        collect a screen at a time) then start within a screen of the edge, not up to a
-        whole stride above it: a 150-notch stride can mean some 20 screens of messages
-        older than asked for. Returns the probes made."""
+        so its edge lies within the stride. Half the stride down; then half that, on down
+        while until holds or the screen has no time on it, up again when it does not hold,
+        down to least; it ends where until held last. The reads that follow (a collect a
+        screen at a time) then start within a screen of the edge, not up to a whole stride
+        above it: a 150-notch stride can mean some 20 screens of messages older than asked
+        for. Returns the probes made."""
         box = self._box(snap, p["region"])
         at = (box[0] + box[2] // 2, box[1] + box[3] // 2)
         sign = 1 if stride > 0 else -1
         back, probes = abs(stride) // 2, 0
+        off, down = 0, True  # notches past the last place until held; where to probe next
         while back >= least:
             self._guard(snap)
-            self.ex.scroll(*at, -sign * back)
-            self._lifted[at] = self._lifted.get(at, 0) - sign * back
-            self.ex.settle(box)
+            step = back if down else -back
+            self._wheel(at, -sign * step, box)
+            off += step
             probes += 1
             snap = self._look()
-            if not self._check(until, snap)[0]:
-                self.ex.scroll(*at, sign * back)
-                self._lifted[at] = self._lifted.get(at, 0) + sign * back
-                self.ex.settle(box)
+            if self._check(until, snap)[0]:
+                off, down = 0, True
+            else:
+                # A screen with no time on it (inside a message taller than a screen) says
+                # neither way: the search goes on down from it, but never stops on it.
+                down = self._undated(snap, until)
             back //= 2
+        if off:
+            self._wheel(at, sign * off, box)
         return probes
+
+    def _wheel(self, at: tuple[int, int], ticks: int, box: Box) -> None:
+        self.ex.scroll(*at, ticks)
+        self._lifted[at] = self._lifted.get(at, 0) + ticks
+        self.ex.settle(box)
+
+    def _undated(self, snap: Snapshot, cond: Mapping[str, Any]) -> bool:
+        """Whether a before or after condition's list shows no item with a time on snap, so
+        that it can tell neither way there."""
+        name = cond.get("region")
+        if not ("before" in cond or "after" in cond) or not name:
+            return False
+        regions, info = self._regions(snap), self._info(snap).get(str(name))
+        if name not in regions or info is None or info.reader != "list":
+            return False
+        box = regions[name]
+        its = readers.items(
+            info.reader, inside(snap.lines, box), box, info.kind, list(info.inner), snap.frame
+        )
+        return not listread.dated(its, datetime.now())
 
     def _partial(self, got: list[Any], p: dict[str, Any]) -> None:
         """What a collecting scroll read before it failed: a long read cut short still
@@ -2361,6 +2399,15 @@ class Runner:
                     "not_found",
                 )
             self.ex.wait(POLL_S)
+
+
+def _ran_out(moved: list[int | None]) -> bool:
+    """Whether the last shifts of a stitched list say it reached its end: a short one, then
+    none."""
+    if len(moved) < 3:
+        return False
+    a, b, c = moved[-3:]
+    return a is not None and b is not None and c == 0 and 0 < b < a
 
 
 _NUMBER = re.compile(r"[-+]?[\d.,:/%]*\d[\d.,:/%]*")
