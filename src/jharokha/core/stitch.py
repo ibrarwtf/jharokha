@@ -8,16 +8,19 @@ row by row), so what does not move with the content (a floating pill, a hover to
 picture that loads late in one place) is outvoted rather than trusted. `Stitch` keeps the
 screens of one read at their place on the tall strip: each line once, from the screen that
 shows it furthest from its viewport's edges; each bubble once, as far as any screen shows
-it, read from the one screen that shows it whole when there is one. A line or bubble at the
+it, read from the one screen that shows it whole when there is one, else line by line. A
+line or bubble at the
 same place on two screens the content moved between is drawn over the content (a pill,
-suggested replies, a date that stays at the top) and is left out. Where no shift is found
+suggested replies, a date that stays at the top) and is left out; rows the same edge to
+edge at the view's top or bottom while the content moved are a bar over it (a compose box a
+draft grew), and the screens are read as if they ended there. Where no shift is found
 (the list jumped, or redrew) the reads on either side are joined by their text instead
 (core.listread.merged), and the join is counted as a gap."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from jharokha.core import bubbles as bubbles_mod
@@ -39,6 +42,7 @@ _ROW = 4.0  # mean levels two rows may differ by and be the same row
 _MATCH = 0.7  # of the rows two screens overlap in with something on them, matching
 _LEAST = 24  # rows with something on them two screens must share to be stitched
 _SHARE = 4  # two screens must overlap in a quarter of their height, at least
+_EDGE = 0.98  # of a row's blocks unchanged at one place for it to be part of a bar
 
 
 def _gray(frame: Frame, box: Box) -> np.ndarray:
@@ -55,24 +59,41 @@ def shift(a: Frame, b: Frame, view: Box) -> int | None:
     Rows are compared as signatures, a value per few pixels across. A part of a row with
     something on it that is the same at the same place on both screens is drawn over the
     content (a pill, a toolbar) and left out of both, unless nothing moved at all."""
+    return _shift(a, b, view)[0]
+
+
+def _shift(a: Frame, b: Frame, view: Box) -> tuple[int | None, int, int]:
+    """shift, with the rows of bars over the view's top and bottom it found (0 when the
+    content did not move, or no shift was found)."""
     x, y, w, h = bubbles_mod._clip(a, view)
     if w < 4 * _BLOCK or h < _LEAST or (b.width, b.height) != (a.width, a.height):
-        return None
+        return None, 0, 0
     n = w // _BLOCK
     sa, busy_a, text_a = _signature(_gray(a, (x, y, w, h)), n)
     sb, busy_b, text_b = _signature(_gray(b, (x, y, w, h)), n)
     if not (text_a | text_b).any():
-        return None
+        return None, 0, 0
     still = np.abs(sa - sb) <= _STILL
     # Unmoved: what has text on it is where it was. A bubble's flat tint at one place on
     # both screens says nothing either way.
     if still[text_a | text_b].mean() >= _MATCH:
-        return 0
+        return 0, 0, 0
     fixed = still & busy_a & busy_b
+    # A bar across the view's top or bottom (a compose box grown by a draft) stays put while
+    # the content scrolls under it, so the rows it covers on one screen show content on the
+    # other. Its blank inside is near the pane's level, which each screen takes from its own
+    # median (a tall tinted bubble moves it): it can count as something on one screen only,
+    # and escape `fixed`. Rows the same edge to edge, from the edge in, are left out whole.
+    same = still.mean(axis=1) >= _EDGE
+    top = int(np.argmin(same)) if not same.all() else h
+    bottom = int(np.argmin(same[::-1])) if not same.all() else h
+    fixed[:top] = True
+    fixed[h - bottom :] = True
+    moving = max(0, h - top - bottom)  # the rows the content can move in, between the bars
     busy_a, busy_b = busy_a & ~fixed, busy_b & ~fixed
     padded = np.pad(sb, ((1, 1), (0, 0)), mode="edge")
     best: tuple[tuple[int, int], int] | None = None
-    for d in _candidates(sa, sb, busy_a, busy_b, fixed):
+    for d in _candidates(sa, sb, busy_a, busy_b, fixed, moving):
         lo, hi = max(0, d), min(h, h + d)  # rows of a whose row y - d lies in b
         if hi - lo <= 0:
             continue
@@ -96,7 +117,7 @@ def shift(a: Frame, b: Frame, view: Box) -> int | None:
         matched = (int((means[1] <= _ROW).sum()), int((mean <= _ROW).sum()))
         if score >= _MATCH and (best is None or matched > best[0]):
             best = (matched, d)
-    return best[1] if best else None
+    return (best[1], top, bottom) if best else (None, 0, 0)
 
 
 def _signature(g: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -111,24 +132,38 @@ def _signature(g: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray, np.ndarra
 
 
 def _candidates(
-    sa: np.ndarray, sb: np.ndarray, busy_a: np.ndarray, busy_b: np.ndarray, fixed: np.ndarray
+    sa: np.ndarray,
+    sb: np.ndarray,
+    busy_a: np.ndarray,
+    busy_b: np.ndarray,
+    fixed: np.ndarray,
+    moving: int | None = None,
 ) -> list[int]:
     """The shifts under which the two screens' rows look most alike, coarsely: each row as a
-    few values across (what is left out as the pane's level), every shift tried."""
+    few values across (what is fixed left out), every shift tried."""
     h, n = sa.shape
     k = max(1, n // _COARSE)
-    pane = float(np.median(sa))
-    ca = np.where(fixed, pane, sa)[:, : k * _COARSE].reshape(h, k, _COARSE).mean(axis=2)
-    cb = np.where(fixed, pane, sb)[:, : k * _COARSE].reshape(h, k, _COARSE).mean(axis=2)
+    ca = sa[:, : k * _COARSE].reshape(h, k, _COARSE).mean(axis=2)
+    cb = sb[:, : k * _COARSE].reshape(h, k, _COARSE).mean(axis=2)
+    # What is fixed is left out on both sides of a pairing, not set to the pane's level on
+    # one: a tall bubble's tint fixed at one place would else differ from the same tint
+    # moved, and the true shift lose to a chance one.
+    loose = ~fixed[:, : k * _COARSE].reshape(h, k, _COARSE).any(axis=2)
     ra, rb = busy_a.any(axis=1), busy_b.any(axis=1)
     scores = []
-    least = max(_LEAST, h // _SHARE)
-    for d in range(-(h - least), h - least + 1):
+    # Under a bar the content shows only between the bars: a shift nearly that tall leaves
+    # a sliver of a few rows on either side that matches by chance.
+    span = h if moving is None else moving
+    least = max(_LEAST, span // _SHARE)
+    for d in range(-(span - least), span - least + 1):
         lo, hi = max(0, d), min(h, h + d)
         rows = ra[lo:hi] | rb[lo - d : hi - d]
         if int(rows.sum()) < _LEAST:
             continue
-        diff = np.abs(ca[lo:hi][rows] - cb[lo - d : hi - d][rows]).mean()
+        m = (loose[lo:hi] & loose[lo - d : hi - d])[rows]
+        if int(m.any(axis=1).sum()) < _LEAST:
+            continue
+        diff = (np.abs(ca[lo:hi][rows] - cb[lo - d : hi - d][rows]) * m).sum() / m.sum()
         scores.append((float(diff), d))
     scores.sort()
     return [d for _, d in scores[:_CANDIDATES]]
@@ -141,6 +176,11 @@ class _Screen:
     view: Box
     found: list[bubbles_mod.Bubble]
     at: int  # where its top row is on the tall strip
+    seen: list[Line] = field(default_factory=list)  # every line given, view or not
+    # The bubbles found on the whole viewport: a bar's blank rows tell the pane's colour
+    # on a screen a tall bubble fills otherwise.
+    raw: list[bubbles_mod.Bubble] = field(default_factory=list)
+    full: Box = (0, 0, 0, 0)  # the viewport raw was found on
 
 
 @dataclass
@@ -158,22 +198,34 @@ class Stitch:
         """A screen read after the last one: its lines (the whole screen's or the region's).
         The shift from the screen before, None for the first and where none was found."""
         view = bubbles_mod.viewport(frame, self.box)
+        last = self.segments[-1][-1] if self.segments else None
+        d, top, bottom = _shift(last.frame, frame, view) if last else (None, 0, 0)
+        # A bar the content moved under (a compose box a draft grew) hides what runs under
+        # it: a message there is cut at the bar, not whole where the bar begins. The screen
+        # before saw the same bar, and is read again without it.
+        bare = _between(view, top if top >= _LEAST else 0, bottom if bottom >= _LEAST else 0)
+        if last is not None and d == 0:
+            bare = _meet(bare, last.view)  # nothing moved to tell a bar by: the same as before
+        if last is not None and d is not None and _taller(last.view, bare):
+            self.segments[-1][-1] = last = _clipped(last, _meet(last.view, bare))
+        screen = _clipped(self._screen(frame, lines, view), bare)
+        if last is not None and d is not None:
+            screen.at = last.at + d
+            self.segments[-1].append(screen)
+            return d
+        if last is not None:
+            self.gaps += 1
+        self.segments.append([screen])
+        return d
+
+    def _screen(self, frame: Frame, lines: Sequence[Line], view: Box) -> _Screen:
         mine = [ln for ln in lines if _within(ln.box, view)]
         found = [
             b
             for b in bubbles_mod.bubbles(frame, view, _line(mine))
             if not any(_holds(e, b.box) for e in self.exclude)
         ]
-        d = None
-        if self.segments:
-            last = self.segments[-1][-1]
-            d = shift(last.frame, frame, view)
-            if d is not None:
-                self.segments[-1].append(_Screen(frame, mine, view, found, last.at + d))
-                return d
-            self.gaps += 1
-        self.segments.append([_Screen(frame, mine, view, found, 0)])
-        return d
+        return _Screen(frame, mine, view, found, 0, list(lines), found, view)
 
     def items(self) -> list[listread.Item]:
         """The thread's messages, oldest first: each segment read whole, segments joined by
@@ -183,6 +235,45 @@ class Stitch:
             its = _read(seg, self.box)
             out = listread.merged(its, out)[0] if self.up else listread.merged(out, its)[0]
         return out
+
+
+def _clipped(s: _Screen, view: Box) -> _Screen:
+    """s seen through view, a part of its viewport: its lines inside it, its bubbles cut at
+    its edges, those whose middle is outside it (the bar itself) left out."""
+    if view == s.view:
+        return s
+    y0, y1 = view[1], view[1] + view[3]
+    # At a bar's edge a bubble's tint ends where the bar's begins whether or not it runs on
+    # under it: one that reaches the edge is taken as cut there.
+    f0, f1 = s.full[1], s.full[1] + s.full[3]
+    found = []
+    for b in s.raw:
+        x, y, w, h = b.box
+        if not y0 <= y + h / 2 < y1:
+            continue
+        top = y < y0 or (y0 > f0 and y <= y0 + 1) or b.cut in ("top", "both")
+        bottom = y + h > y1 or (y1 < f1 and y + h >= y1 - 1) or b.cut in ("bottom", "both")
+        cut = "both" if top and bottom else "top" if top else "bottom" if bottom else ""
+        ny0, ny1 = max(y, y0), min(y + h, y1)
+        found.append(bubbles_mod.Bubble((x, ny0, w, ny1 - ny0), b.filled, cut))
+    mine = [ln for ln in s.seen if _within(ln.box, view)]
+    return replace(s, lines=mine, view=view, found=found)
+
+
+def _between(view: Box, top: int, bottom: int) -> Box:
+    x, y, w, h = view
+    return x, y + top, w, max(0, h - top - bottom)
+
+
+def _taller(a: Box, b: Box) -> bool:
+    """Whether a reaches above or below b."""
+    return a[1] < b[1] or a[1] + a[3] > b[1] + b[3]
+
+
+def _meet(a: Box, b: Box) -> Box:
+    """a's rows that are also b's."""
+    y0, y1 = max(a[1], b[1]), min(a[1] + a[3], b[1] + b[3])
+    return a[0], y0, a[2], max(0, y1 - y0)
 
 
 def _line(lines: Sequence[Line]) -> int:
@@ -233,7 +324,9 @@ def _read(seg: list[_Screen], box: Box) -> list[listread.Item]:
             # with it.
             holders = [t for t in tall if _holds(t[0], tl.box)]
             owner = max(holders, key=lambda t: t[0][2] * t[0][3]) if holders else None
-            if owner is not None:
+            # A bubble taller than any screen shows whole is read a line at a time, each from
+            # the screen it is furthest inside: from one screen it would lose the rest.
+            if owner is not None and _whole(seg, owner[0], top):
                 if _best(seg, owner, top) == k:
                     lines.append(tl)
             elif _nearest(seg, tl.box, top) == k:
@@ -293,6 +386,15 @@ def _best(seg: list[_Screen], t: tuple[Box, str, bool, list[int]], top: int) -> 
     return max(t[3], key=room)
 
 
+def _whole(seg: list[_Screen], b: Box, top: int) -> bool:
+    """Whether some screen shows the bubble at b (tall coordinates) top to bottom."""
+    for s in seg:
+        v0 = s.at - top + s.view[1]
+        if v0 < b[1] and b[1] + b[3] < v0 + s.view[3]:
+            return True
+    return False
+
+
 def _nearest(seg: list[_Screen], b: Box, top: int) -> int:
     cy = b[1] + b[3] / 2
 
@@ -313,6 +415,10 @@ def _overlays(seg: list[_Screen]) -> set[tuple]:
     for k in range(1, len(seg)):
         a, b = seg[k - 1], seg[k]
         if a.at == b.at:
+            # A screen the content did not move to (the list's end reached) proves nothing
+            # itself, but what was an overlay on the one before still is.
+            out |= {(k, ln.text, ln.box) for ln in b.lines if (k - 1, ln.text, ln.box) in out}
+            out |= {(k, x.box) for x in b.found if (k - 1, x.box) in out}
             continue
         la = {(ln.text, ln.box) for ln in a.lines}
         for ln in b.lines:
