@@ -1688,8 +1688,8 @@ def add_recent(mcp: MCPServer, ledger: Ledger) -> None:
         since: str | int | None = None, app: str | None = None, text: str | None = None
     ) -> str:
         """What happened in the session while you were not looking, as jharokha saw it:
-        the app in front and its title, terminal commands with exit codes, Teams messages,
-        mails, and jharokha's own act and do calls. since: a clock time ('14:00') or
+        the app in front and its title, terminal commands with exit codes, Teams messages
+        and jharokha's own act and do calls. since: a clock time ('14:00') or
         minutes ago (default 60); app: terminal, teams, outlook, browser; text: lines
         holding it. Time-ordered lines, capped."""
         try:
