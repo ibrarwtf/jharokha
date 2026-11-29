@@ -21,7 +21,8 @@ and `timeout_s`:
               window picks one of the app's windows, tab one of a terminal's tabs by label
     click     target (a locator, core.locate), button, double; check: the result says what
               was clicked and whether the screen changed. A label the app's policy calls
-              irreversible (Save, Delete on a page) needs allow="irreversible"
+              irreversible (Save, Delete on a page) needs allow="irreversible". A target
+              whose text is only an argument the call left out is no target: skipped
     type      text, newline (enter | shift+enter | forbid), target to click first; or the
               placeholder of an empty field, clicked, and the first characters seen to
               replace it before the rest; plain: no line starts as auto-formatted Markdown
@@ -34,14 +35,18 @@ and `timeout_s`:
               shows in region
     press     keys
     scroll    region, ticks, until (a condition), end (one marking the list's end), max;
-              collect the region's items into a list, or as = lines its text lines, each
-              once (what stays put, a page's menu beside it, is not taken again)
+              collect the region's items into a list (limit: at most that many, the scroll
+              stops once it has them), or as = lines its text lines, each once (what stays
+              put, a page's menu beside it, is not taken again); aim = "blank": the wheel
+              turned over the point nearest the middle on no text or icon; home = "top":
+              scrolled back up when the run ends (else a list scrolled up goes back down)
     wait      for = ready | settled, or until (a condition)
     read      region as items (by the region's reader, core.readers) or lines into a result,
               since a time (a list region); zoom reads it close; as = table: the largest
               table in it (or the one whose header holds start) as header and rows, cells
               as read, and with verify those with digits read again by the second engine,
-              any it reads otherwise listed as unsure, never corrected
+              any it reads otherwise listed as unsure, never corrected; as = head: a
+              message's header (core.readers.head) into a field
     extract   regex on a region into result fields, or a field of collected items
     repeat    times | each (a list argument) | until, max; steps inside
     run       command in the prepared shell in front (core.shell: ended by its next state
@@ -167,6 +172,9 @@ PARAMS: dict[str, tuple[str, ...]] = {
         "since",
         "upto",
         "as",
+        "limit",
+        "aim",
+        "home",
     ),
     "wait": ("for", "until"),
     "read": (
@@ -338,6 +346,9 @@ def _step(t: Any, where: str, names: set[str]) -> Step:
         and all(isinstance(v, str) for v in params["fields"].values())
     ):
         raise ActionError(f'{where}.fields renames item fields, like {{ who = "sender" }}')
+    for key, only in (("aim", "blank"), ("home", "top")):
+        if key in params and params[key] != only:
+            raise ActionError(f'{where}.{key} can only be "{only}"')
     if kind == "type" and params.get("newline", "forbid") not in NEWLINES:
         raise ActionError(f"{where}.newline must be one of {', '.join(NEWLINES)}")
     if kind == "run" and "first" in params:
@@ -389,11 +400,23 @@ def _sample(t: Mapping[str, Any]) -> dict[str, Any]:
 
 def _given(t: Mapping[str, Any]) -> dict[str, Any]:
     """A filled locator without the optional arguments the call left out (an empty text, a
-    0 for nth): `{ text = "{text}", near = "{near}" }` is a plain text target without near."""
-    out = {k: v for k, v in t.items() if v not in ("", None) and not (k == "nth" and v == 0)}
+    0 for nth): `{ text = "{text}", near = "{near}" }` is a plain text target without near,
+    and a list of near texts keeps those given."""
+    t = {k: [x for x in v if x != ""] if isinstance(v, list) else v for k, v in t.items()}
+    out = {k: v for k, v in t.items() if v not in ("", None, []) and not (k == "nth" and v == 0)}
     if isinstance(out.get("nth"), float):
         out["nth"] = int(out["nth"])
     return out
+
+
+def _left_out(raw: Mapping[str, Any], filled: Mapping[str, Any]) -> str:
+    """The argument a click's target names its text by, when the call left it out (empty):
+    an optional target is no target, never the centre of the region the text was looked
+    for in. "" when the target names something."""
+    named = [k for k in ("text", "regex", "name") if k in raw]
+    if named and all(filled.get(k) == "" and _PLACEHOLDER.fullmatch(str(raw[k])) for k in named):
+        return ", ".join(f"'{raw[k]}'" for k in named)
+    return ""
 
 
 def _placeholders(v: Any) -> set[str]:
@@ -833,6 +856,8 @@ class Runner:
         self._close: dict[tuple[int, str], list[Line]] = {}  # rows read again, per frame
         self._lifted: dict[tuple[int, int], int] = {}  # wheel notches up, net, per point
         self._switched = False  # a focus step brought the app forward by its taskbar icon
+        self._down: dict[tuple[int, int], int] = {}  # notches down, per point of a top-homed region
+        self._aims: dict[str, tuple[int, int]] = {}  # the blank point a region is scrolled at
         try:
             self._steps(action.steps, env, "")
         except _Fail as e:
@@ -853,6 +878,7 @@ class Runner:
             res.ok = False
             res.failed = {"step": self._at, "reason": reason, "code": e.code}
         self._lower(res)
+        self._raise(res)
         return res
 
     def _lower(self, res: Result) -> None:
@@ -1124,6 +1150,8 @@ class Runner:
         return _holds(cond, snap, self._regions(snap), self._info(snap), self.people)
 
     def _click(self, s: Step, p: dict[str, Any], env: dict[str, Any], _: str) -> str:
+        if left := _left_out(s.params["target"], p["target"]):
+            return f"skipped: {left} was left out"
         snap = self._look()
         hit = self._target(snap, p["target"])
         if not hit.how.startswith("spot"):
@@ -1418,6 +1446,9 @@ class Runner:
             if p.get("end") and self._check(p["end"], snap)[0]:
                 why = "the list's end"
                 break
+            if p.get("limit") and self._enough(got, p):
+                why = f"{p['limit']} items"
+                break
             # A list that loads more as it nears its end holds still while it loads (a Teams
             # thread fetching older messages), so a list that stops moving is no proof of its
             # end: with an until still to hold it is a failure, said as one, never an empty
@@ -1452,9 +1483,9 @@ class Runner:
                 break
             self._guard(snap)
             last_seen = seen
-            at = (box[0] + box[2] // 2, box[1] + box[3] // 2)
+            at = self._aim(snap, box, p)
             self.ex.scroll(*at, step)
-            self._lifted[at] = self._lifted.get(at, 0) + step
+            self._moved(at, step, p)
             self.ex.settle(box)
             last = step
             # Doubling up to max_ticks: a start close to the newest end is found in a short
@@ -1502,6 +1533,72 @@ class Runner:
                 self.ex.settle(box)
             back //= 2
         return probes
+
+    def _aim(self, snap: Snapshot, box: Box, p: dict[str, Any]) -> tuple[int, int]:
+        """Where a scroll step turns the wheel: the region's centre; with aim = "blank" the
+        blank point nearest it, on no text and no icon, so the pointer rests on no link or
+        button while the wheel turns (a mail's body is full of both). Found once per
+        region in a run, so every notch of it goes to the one point."""
+        centre = (box[0] + box[2] // 2, box[1] + box[3] // 2)
+        if p.get("aim") != "blank":
+            return centre
+        if (at := self._aims.get(p["region"])) is None:
+            taken = [ln.box for ln in inside(snap.lines, box)] + self._icons(snap)
+            at = self._aims[p["region"]] = _blank(box, taken) or centre
+        return at
+
+    def _moved(self, at: tuple[int, int], step: int, p: dict[str, Any]) -> None:
+        """A scroll's notches kept to be undone when the run ends: up, for a list whose
+        newest end is its bottom (_lower); down, for a region whose home is its top
+        (_raise)."""
+        if p.get("home") == "top":
+            self._down[at] = self._down.get(at, 0) + max(0, -step)
+        else:
+            self._lifted[at] = self._lifted.get(at, 0) + step
+
+    def _raise(self, res: Result) -> None:
+        """A region a run scrolled down whose home is its top (an inbox's newest mail, a
+        mail's first line) goes back up, done or not: a list left scrolled down hides what
+        comes in next. Overshooting the top is harmless."""
+        for (x, y), down in self._down.items():
+            if down <= 0:
+                continue
+            try:
+                if (snap := self._look()).app != self.action.app:
+                    self._guard(snap)
+                self.ex.scroll(x, y, 2 * down)
+                self.ex.settle()
+                note = "scrolled back up to the top"
+            except (_Refuse, _Fail, ScreenError) as e:
+                why = e.reason if isinstance(e, _Refuse | _Fail) else str(e)
+                note = f"left scrolled down {down} notches: scrolling back was refused ({why})"
+                if res.failed is None:
+                    self._warn(note)
+            if res.failed is not None:
+                res.failed["reason"] += f"; {note}"
+
+    def _enough(self, got: list[Any], p: dict[str, Any]) -> bool:
+        """Whether a collecting scroll holds its limit of items, counted as it keeps them
+        (since and upto applied)."""
+        its = got
+        for key, keep in (("since", listread.since), ("upto", listread.upto)):
+            if p.get(key) and its and all(isinstance(i, listread.Item) for i in its):
+                try:
+                    its = keep(its, str(p[key]), datetime.now())
+                except ValueError:
+                    return False
+        return len(its) >= int(p["limit"])
+
+    def _head(self, snap: Snapshot, p: dict[str, Any]) -> str:
+        """A message's header from the region (readers.head) into the result's fields."""
+        got = readers.head(self._pool(snap, p), self._box(snap, p["region"]))
+        self.res.fields[str(p["into"])] = got
+        if "to" not in got:
+            self._warn(
+                f"no To row in {p['region']}: the message's header is not on screen (scrolled "
+                "off, or no message open), so only what its top shows is given"
+            )
+        return ", ".join(got) or "nothing"
 
     def _partial(self, got: list[Any], p: dict[str, Any]) -> None:
         """What a collecting scroll read before it failed: a long read cut short still
@@ -1561,6 +1658,8 @@ class Runner:
                 its = keep(its, str(p[key]), datetime.now())
             except ValueError as e:
                 raise _Fail(f"{key}: {e}") from None
+        if p.get("limit"):
+            its = its[: int(p["limit"])]
         rename = {v: k for k, v in (p.get("fields") or {}).items()}
         self.res.items[into] = [
             {rename.get(k, k): v for k, v in d.items()}
@@ -1585,6 +1684,8 @@ class Runner:
         snap = self._look()
         if p.get("as") == "table":
             return self._table(snap, p)
+        if p.get("as") == "head":
+            return self._head(snap, p)
         if p.get("as", "lines") == "items":
             # Mapped before `last` cuts the read: the first kept may borrow a time from above.
             its = self._mapped(self._items(snap, p))
@@ -2366,6 +2467,32 @@ class Runner:
 _NUMBER = re.compile(r"[-+]?[\d.,:/%]*\d[\d.,:/%]*")
 
 
+BLANK_PAD = 12  # px a wheel point keeps from any text or icon, and from the region's edges
+BLANK_GRID = 8  # px between the points tried
+
+
+def _blank(box: Box, taken: list[Box]) -> tuple[int, int] | None:
+    """The point of box nearest its centre that lies BLANK_PAD clear of every box taken
+    (text, icons) and of box's edges (a scrollbar, a pane's border); None when there is
+    none."""
+    x, y, w, h = box
+    cx, cy = x + w // 2, y + h // 2
+    xs = range(x + BLANK_PAD, x + w - BLANK_PAD, BLANK_GRID)
+    ys = range(y + BLANK_PAD, y + h - BLANK_PAD, BLANK_GRID)
+
+    def clear(px: int, py: int) -> bool:
+        return not any(
+            b[0] - BLANK_PAD <= px < b[0] + b[2] + BLANK_PAD
+            and b[1] - BLANK_PAD <= py < b[1] + b[3] + BLANK_PAD
+            for b in taken
+        )
+
+    points = sorted(
+        ((px, py) for px in xs for py in ys), key=lambda q: abs(q[0] - cx) + abs(q[1] - cy)
+    )
+    return next((q for q in points if clear(*q)), None)
+
+
 def _missed(t: readers.Table) -> list[dict[str, Any]]:
     """Empty cells in a column of numbers, as unsure: OCR misses a lone short number (a
     `0`) more than any other text, and an empty cell there is more often that than a
@@ -2503,6 +2630,9 @@ def _holds(
     ):
         if key not in cond:
             continue
+        if not str(cond[key]).strip():
+            # Left out: no time to reach, so a scroll goes on to its list's end or limit.
+            return False, f"no time given for {key}"
         name = cond.get("region")
         reg = (info or {}).get(name) if name else None
         if reg is None or reg.reader != "list":

@@ -14,7 +14,7 @@ its centre, or a clear miss with the closest texts on screen.
                                               its reader makes items (core.readers)
     { text = "Open", nth = 2 }                the second match
     { text = "Run", near = "Logs" }           of several matches, the one nearest the text
-                                              near names
+                                              near names (a list: nearest all of them)
     { region = "compose", icon = -1 }         the region's last icon without text, in
                                               reading order (core.elements, from the pixels)
     { name = "team", region = "list" }        the entry whose title names a chat: an id of
@@ -69,13 +69,13 @@ class Locator:
     spot: str | None = None
     nth: int | None = None  # 1-based; negative counts from the end
     icon: int | None = None  # the nth icon in the region, as nth counts
-    near: str | None = None  # of several text matches, the one nearest this text
+    near: tuple[str, ...] = ()  # of several text matches, the one nearest these texts
 
     def describe(self) -> str:
         parts = []
         for k in KEYS:
             v = getattr(self, k)
-            if v not in (None, False):
+            if v not in (None, False, ()):
                 parts.append(f"{k}={v!r}")
         return "{" + ", ".join(parts) + "}"
 
@@ -110,11 +110,16 @@ def locator(t: Mapping[str, object]) -> Locator:
     if extra:
         raise ValueError(f"unknown locator key {', '.join(extra)}; use {', '.join(KEYS)}")
     kw: dict[str, object] = {}
-    for k in ("text", "name", "region", "spot", "near", *_SIDES):
+    for k in ("text", "name", "region", "spot", *_SIDES):
         if k in t:
             if not isinstance(t[k], str) or not str(t[k]).strip():
                 raise ValueError(f"locator {k} must be text")
             kw[k] = t[k]
+    if "near" in t:
+        near = t["near"] if isinstance(t["near"], list) else [t["near"]]
+        if not near or not all(isinstance(n, str) and n.strip() for n in near):
+            raise ValueError("locator near must be text, or a list of texts")
+        kw["near"] = tuple(near)
     if "regex" in t:
         if not isinstance(t["regex"], str):
             raise ValueError("locator regex must be a regex")
@@ -323,18 +328,28 @@ def locate(
     return Hit(bounds, _center(bounds), f"centre of {loc.region}")
 
 
-def _nearest(found: list[Hit], pool: list[Line], near: str, where: str) -> Hit | Miss:
+def _nearest(found: list[Hit], pool: list[Line], nears: tuple[str, ...], where: str) -> Hit | Miss:
     """Of the matches found, the one whose centre is nearest a match of near: a button
     named like others (`Run`, `Add`) told apart by the text beside it, as a person says
-    "the Add under Members". A tie is ambiguous, as a click on either is a guess."""
-    anchors = find(pool, near, all=True)
-    if not anchors:
-        return Miss(f"'{near}' (near) is not on screen{where}", _candidates(pool, near))
+    "the Add under Members". With several texts, the sum of the distances to the nearest
+    match of each: a mail by its subject told from another of that subject by its sender
+    above and its time beside. A tie is ambiguous, as a click on either is a guess."""
+    each = []
+    for q in nears:
+        anchors = find(pool, q, all=True)
+        if not anchors:
+            return Miss(f"'{q}' (near) is not on screen{where}", _candidates(pool, q))
+        each.append(anchors)
+    near = ", ".join(nears)
 
     def dist(h: Hit) -> float:
         # A match is never its own anchor: `Run` near `Run query` is another Run.
-        ds = [math.dist(h.center, a.center) for a in anchors if a.box != h.box]
-        return min(ds, default=math.inf)
+        return sum(
+            min(
+                (math.dist(h.center, a.center) for a in anchors if a.box != h.box), default=math.inf
+            )
+            for anchors in each
+        )
 
     ranked = sorted(found, key=dist)
     best = dist(ranked[0])

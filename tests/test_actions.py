@@ -48,6 +48,8 @@ def test_builtin_actions_parse():
         "teams.send",
         "outlook.unread",
         "outlook.open",
+        "outlook.mails",
+        "outlook.read",
         "browser.goto",
         "browser.click_sequence",
         "browser.click",

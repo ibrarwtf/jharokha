@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
@@ -57,7 +57,7 @@ def items(
             # An inbox draws a divider under every mail, while a mail's rows are spaced as
             # unevenly as a meeting card or a wrapped preview makes them.
             cells = [p for p in panes.panes(frame, box) if p[2] >= box[2] / 2]
-            return listread.items(lines, box, kind, cells=cells)
+            return [_unread(frame, box, it) for it in listread.items(lines, box, kind, cells=cells)]
         found: list[bubbles.Bubble] = []
         view = None
         if frame is not None and kind == "messages":
@@ -80,6 +80,72 @@ def items(
             if ln.text.strip()
         ]
     return blocks(_inside(lines, box))
+
+
+_BAR_STRIP = 30  # px from a list's left edge an unread bar lies within, short of an avatar
+
+
+def _unread(frame: Frame, box: Box, it: listread.Item) -> listread.Item:
+    """A mail with its unread mark from the bar at the list's left edge beside its rows
+    (core.panes.left_bar), not from its bold subject: OCR reads weight unreliably."""
+    w = min(_BAR_STRIP, it.box[0] - box[0])
+    return replace(it, unread=panes.left_bar(frame, (box[0], it.box[1], w, it.box[3])))
+
+
+_ADDRESSED = re.compile(r"^(?P<field>to|cc|bcc)\s*[:;]\s*(?P<value>.*)$", re.I)
+# A presence dot or an avatar's initial OCR reads as a letter in front of a name.
+_DOT = re.compile(r"^[A-Za-z0-9]\s+(?=\S\S)")
+_SUBJECT = 1.2  # times the sender's text height a subject's text is at least
+_HEAD_ROWS = 12  # rows from the top a header's To row is looked for in
+
+
+def head(lines: Sequence[Line], box: Box) -> dict[str, str]:
+    """The header of the message a reading pane shows, as far as the screen shows it:
+    subject, from, to, cc, bcc, date. Generic mail layout: the subject in larger text at
+    the top (a pane keeps it there while the rest scrolls), the sender's row, the `To:`
+    row (and `Cc:`), the date at the right of one of those two. Without a To row near the
+    top (scrolled off, or a thread) only the subject is given: the first row. A row of
+    nothing but an avatar's initials is no row."""
+    cells = _inside(lines, box)
+    h = _height(cells)
+    bands = [
+        b
+        for b in _bands(cells)
+        if not all(_junk(ln, h) or len(ln.text.strip()) <= 2 for _, ln in b)
+    ]
+    if not bands:
+        return {}
+    out: dict[str, str] = {}
+    to = next(
+        (k for k, b in enumerate(bands[:_HEAD_ROWS]) if _ADDRESSED.match(_said(b)) and k > 0), None
+    )
+    if to is None:
+        out["subject"] = _said(bands[0])
+        return out
+    sender = bands[to - 1]
+    tall = max(ln.box[3] for _, ln in sender) * _SUBJECT
+    subject = [b for b in bands[: to - 1] if max(ln.box[3] for _, ln in b) >= tall]
+    out["subject"] = " ".join(_said(b) for b in (subject or bands[:1]))
+    date = ""
+    for b in (sender, bands[to]):
+        for _, ln in b:
+            t = clean(ln.text).strip()
+            if not date and re.search(r"\d:\d\d", t) and listread.parse_when(t, datetime.now()):
+                date = t
+    shown = [_said([c for c in sender if clean(c[1].text).strip() != date])]
+    out["from"] = _DOT.sub("", shown[0]).strip()
+    for b in bands[to : to + 3]:
+        if m := _ADDRESSED.match(_said([c for c in b if clean(c[1].text).strip() != date])):
+            field = m["field"].lower()
+            if field not in out:
+                out[field] = _DOT.sub("", m["value"]).strip()
+    if date:
+        out["date"] = date
+    return {k: v for k, v in out.items() if v}
+
+
+def _said(band: Sequence[Cell]) -> str:
+    return " ".join(" ".join(clean(ln.text) for _, ln in band).split())
 
 
 def mapped(its: Sequence[Any], people: People, now: datetime) -> list[Any]:
@@ -161,6 +227,9 @@ def item_text(it: Any) -> str:
     return str(it.get("text", ""))
 
 
+_TOLD = ("unread",)  # fields whose false is news: left out, they mean the pixels could not tell
+
+
 def _concise(v: Any) -> Any:
     """v without refs, boxes and empty or false fields: what an item says, not where it sat
     on screen, which an agent reading it has no use for (detailed keeps them)."""
@@ -168,7 +237,8 @@ def _concise(v: Any) -> Any:
         return {
             k: _concise(x)
             for k, x in v.items()
-            if k not in ("refs", "box") and not (x is False or x is None or x == "" or x == [])
+            if k not in ("refs", "box")
+            and not ((x is False and k not in _TOLD) or x is None or x == "" or x == [])
         }
     if isinstance(v, list):
         return [_concise(x) for x in v]
