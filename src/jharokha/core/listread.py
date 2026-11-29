@@ -31,7 +31,12 @@ Grouping rules, all of them:
   messages without a time of their own. A row `Edited` under a bubble is no text.
 - An event row on the others' side, a stamp followed by text after a blank (`dd/mm hh:mm
   Meeting ended 16m`, `hh:mm Call ended`, an icon read as junk in front), is an item of its
-  own from SYSTEM, at that stamp.
+  own from SYSTEM, at that stamp. With the pixels, any row on the others' side outside
+  every bubble is a notice from SYSTEM too (someone joined, a recording saved), without a
+  time unless it has a stamp, and never joins a message; its wrapped rest, closer than a
+  line below, joins it. A quote drawn in a box of its own ends where the box does. Short
+  lines side by side, each in a bordered box a line tall, are the replies the app
+  suggests, no message. Boxes without rows side by side are one picture.
 - A date alone on a row, centred (`Yesterday`, `Monday`, `21 March`), divides a thread
   by day: the messages after it whose time has no date get it in front (`Yesterday 14:05`).
   A read marker alone and centred (`Last read`, `New messages`) is no message.
@@ -116,7 +121,7 @@ _OWN_BUBBLE = 0.15
 _RIGHT_EDGE = 0.15  # of the region's width
 _QUOTE_INDENT = 16  # px past the message's start
 _ALIGN = 8  # px: rows that start this close start together
-_TOUCH = 2  # px a box found along a picture's own edge may run past it
+_TOUCH = 3  # px a box found along a picture's own edge (or its shadow) may run past it
 # A clock whose colon OCR lost (`1148`): too small a mark at a stamp's size.
 _BARE_CLOCK = re.compile(rf"(?P<day>(?:{_DAYPART})\s+)?(?:[01]?\d|2[0-3])[0-5]\d", re.I)
 _TAIL_SLACK = 4  # items before a screen's worth that a merge still searches
@@ -125,6 +130,9 @@ _TAIL_SLACK = 4  # items before a screen's worth that a merge still searches
 _SPARSE = 3
 _PICTURE = 3  # line heights: the shortest bubble without rows that is a picture
 _LINE = 16  # px: a line's height in a thread whose lines OCR read none of
+# Line heights of blank under a notice that its wrapped rest leaves: the next notice is a
+# line or more apart.
+_WRAP = 0.6
 
 
 def _said(
@@ -236,6 +244,7 @@ class _Row:
 def _text(lines: Iterable[Line]) -> str:
     s = " ".join(" ".join(clean(ln.text) for ln in lines).split())
     s = _CLOCKISH.sub(lambda m: m.group().translate(_CLOCK_FOLD), s)
+    s = _DAY_CLOCK.sub(r"\1\2\3:\4\5", s)
     return _SPLIT_CLOCK.sub(r"\1\2", s)
 
 
@@ -246,6 +255,11 @@ _CLOCK_FOLD = str.maketrans("OoIl|gq", "0011199")
 # A header's clock OCR split after its first digit (`Ana Alder 1 5:09`), at the end of a row
 # as a stamp ends one.
 _SPLIT_CLOCK = re.compile(r"(?<=[^\d\s] )([12]) (\d:[0-5]\d)$")
+# The same split after a day, where an event's text follows the clock (`Monday 1 3:31 Meeting
+# ended`), the colon set apart (`Yesterday 21 :34`) or the minutes split (`Friday 14:1 1`).
+_DAY_CLOCK = re.compile(
+    rf"\b((?:{_DAYS}|yesterday|today)\s)([12]?)\s?(\d)\s?:\s?([0-5])\s?(\d)\b", re.I
+)
 
 
 def _rows(
@@ -341,6 +355,7 @@ class _Draft:
     you: bool = False  # a header named You on the other side
     bubble: int | None = None  # the bubble its rows are in
     pictures: list[Box] = field(default_factory=list)  # its own, without text
+    quote_card: Box | None = None  # the bordered box its quote is drawn in, when found
 
     def item(self) -> Item:
         quote = None
@@ -429,6 +444,43 @@ def _bubbled(
     return [rows[k] for k in keep], where, empty
 
 
+def _stamp_only(d: _Draft, stamps: list[int]) -> bool:
+    """Whether a message of yours is only rows ending where your stamps end: a stamp OCR
+    spoiled (`Thursday 1 1`), the header of the bubble below, not a message of its own."""
+    return (
+        d.own
+        and d.bubble is None
+        and bool(d.rows)
+        and all(any(abs(e - _right(r)) <= _ALIGN for e in stamps) for r in d.rows)
+    )
+
+
+def _innermost(bubbles: Sequence[Bubble], b: Box) -> Bubble | None:
+    held = [x for x in bubbles if _holds(x.box, b)]
+    return min(held, key=lambda x: x.box[2] * x.box[3]) if held else None
+
+
+def _chips(r: _Row, bubbles: Sequence[Bubble], h: int) -> bool:
+    """Whether a row is the replies the app suggests under the last message: two or more
+    short lines, each in a bordered box a line tall. A message's bubble is filled."""
+    if len(r.parts) < 2:
+        return False
+    for _, ln in r.parts:
+        b = _innermost(bubbles, ln.box)
+        if b is None or b.filled or b.box[3] > 2 * h:
+            return False
+    return True
+
+
+def _card(r: _Row, bubbles: Sequence[Bubble], bub: int | None) -> Box | None:
+    """The bordered box inside its message's bubble a quote's header row is in: the quote
+    ends where that box does, though the message's text below starts at the same indent."""
+    b = _innermost(bubbles, r.box)
+    if b is None or b.filled or (bub is not None and b.box == bubbles[bub].box):
+        return None
+    return b.box
+
+
 def _messages(rows: list[_Row], box: Box, bubbles: Sequence[Bubble] = ()) -> list[Item]:
     side = box[0] + _OWN_SIDE * box[2]
     bubble_side = box[0] + _OWN_BUBBLE * box[2]
@@ -443,6 +495,7 @@ def _messages(rows: list[_Row], box: Box, bubbles: Sequence[Bubble] = ()) -> lis
         h = _median_height(rows) if rows else h
     drafts: list[_Draft] = []
     cur: _Draft | None = None
+    system: _Draft | None = None  # the event or notice row just above, for its wrapped rest
     above: int | None = None
     day = ""
     stamps = _stamp_edges(rows, side)
@@ -455,6 +508,18 @@ def _messages(rows: list[_Row], box: Box, bubbles: Sequence[Bubble] = ()) -> lis
             pic = bubbles[bub].box
             own = pic[0] > bubble_side
             above = pic[1] + pic[3]
+            system = None
+            if (
+                cur is not None
+                and cur.own == own
+                and cur.pictures
+                and pic[1] < max(p[1] + p[3] for p in cur.pictures)
+            ):
+                # Beside one already there: a picture whose own edges and shades bound
+                # several boxes, or pictures sent side by side. Messages stack, never sit
+                # side by side.
+                cur.pictures.append(pic)
+                continue
             if not (
                 cur is not None
                 and cur.own == own
@@ -477,8 +542,11 @@ def _messages(rows: list[_Row], box: Box, bubbles: Sequence[Bubble] = ()) -> lis
             continue  # the mark under a bubble whose message was changed
         gap = r.box[1] - above if above is not None else None
         above = r.box[1] + r.box[3]
+        last_system, system = system, None
         # In the bubble the message above is in: part of that message, whatever the gap.
         held = bub is not None and cur is not None and cur.bubble == bub
+        if bubbles and not held and _chips(r, bubbles, h):
+            continue
         if (
             x > side
             and _BARE_CLOCK.fullmatch(t)
@@ -502,7 +570,7 @@ def _messages(rows: list[_Row], box: Box, bubbles: Sequence[Bubble] = ()) -> lis
             ev.rows.append(r)
             drafts.append(ev)
             # One row: what follows has a header of its own, or is no part of the event.
-            cur = None
+            cur, system = None, ev
             continue
         if not held and own and _IS_STAMP.fullmatch(t):
             cur = _Draft(own=True, x=x, time=_dated(t, day))
@@ -526,6 +594,7 @@ def _messages(rows: list[_Row], box: Box, bubbles: Sequence[Bubble] = ()) -> lis
             if cur.quote is None:
                 name, trunc = _name(head["name"])
                 cur.quote, cur.quote_x, cur.quoting = (name, head["when"]), x, True
+                cur.quote_card = _card(r, bubbles, bub)
                 cur.truncated |= trunc
                 cur.rows.append(r)
                 cur.bubble = bub if bub is not None else cur.bubble
@@ -538,17 +607,41 @@ def _messages(rows: list[_Row], box: Box, bubbles: Sequence[Bubble] = ()) -> lis
             drafts.append(cur)
             cur.rows.append(r)
             continue
-        if cur is not None and cur.quoting and own == cur.own and x >= cur.quote_x - _ALIGN:
+        if (
+            cur is not None
+            and cur.quoting
+            and own == cur.own
+            and x >= cur.quote_x - _ALIGN
+            and (cur.quote_card is None or _holds(cur.quote_card, r.box))
+        ):
             cur.quote_text.append(t)
             cur.rows.append(r)
+            continue
+        # Not a row the viewport's edge cuts (shorter than a line), nor the first one right
+        # under the region's top: the rest of a message scrolled up, its bubble hidden.
+        first = not any(d.rows for d in drafts)
+        whole = r.box[3] >= _WRAP * h and not (first and r.box[1] < box[1] + 2 * h)
+        if bubbles and bub is None and not own and whole:
+            # Outside every bubble on the others' side: a notice of the app's own (someone
+            # joined or was added, a recording saved, an out of office), never a message's
+            # text. Its wrapped rest follows it closer than the next notice does.
+            if last_system is not None and gap is not None and gap <= _WRAP * h:
+                system = last_system
+                system.text.append(t)
+            else:
+                system = _Draft(own=False, x=x, sender=SYSTEM, text=[t])
+                drafts.append(system)
+            system.rows.append(r)
+            cur = None
             continue
         if held:
             pass
         elif cur is None or own != cur.own:
             cur = _Draft(own=own, x=x, cut=not drafts)
             drafts.append(cur)
-        elif bub is not None and cur.bubble is not None and (cur.text or cur.pictures):
-            # The sender's next message under the same header: a bubble of its own.
+        elif bub is not None and (cur.text or cur.pictures) and not _stamp_only(cur, stamps):
+            # The sender's next message under the same header: a bubble of its own. Rows
+            # above it outside any bubble were one whose fill went unseen (under a toolbar).
             cur = _Draft(own=cur.own, x=cur.x, sender=cur.sender, you=cur.you)
             drafts.append(cur)
         assert cur is not None
