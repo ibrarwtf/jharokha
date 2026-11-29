@@ -19,6 +19,8 @@ target = { region = "address" }
 [[action.browser.goto.step]]
 do = "type"
 text = "{url}"
+# Enter on a bar the keys did not reach would load again what it held, and say it went.
+shows = "address"
 
 [[action.browser.goto.step]]
 do = "press"

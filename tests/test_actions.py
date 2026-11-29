@@ -313,6 +313,26 @@ def test_click_type_and_press_steps_wait_for_the_screen_to_answer():
     assert ex.answers == [(59, 306), None, None]  # the click's point; keys anywhere
 
 
+def test_typed_text_must_show_in_its_field_before_the_key_that_submits_it():
+    a = one(
+        'args.url = { type = "text" }\n'
+        '[[action.chat.a.step]]\ndo = "type"\ntext = "{url}"\nshows = "bar"\ntimeout_s = 1\n'
+        '[[action.chat.a.step]]\ndo = "press"\nkeys = "enter"'
+    )
+    bar = {"chat": {"bar": (0, 0, 640, 40)}}
+    # The keys went nowhere: the bar still holds the address it had.
+    ex = Scripted({"chat": [("https://old.example.net", 10, 10)]}, "chat", regions=bar)
+    r = Runner(ex).run(a, {"url": "https://status.example.net/a"})
+    assert not r.ok and r.failed["code"] == "not_landed"  # type: ignore[index]
+    assert ex.inputs == ["type https://status.example.net/a"]
+    # A bar too short for a long address shows its end, a letter of it misread.
+    long = "https://status.example.net/" + "reports/" * 12 + "latest?view=table"
+    ex = Scripted(
+        {"chat": [("orts/reports/reports/1atest?view=table", 10, 10)]}, "chat", regions=bar
+    )
+    assert Runner(ex).run(a, {"url": long}).ok and ex.inputs[-1] == "press enter"
+
+
 def test_a_newline_that_is_enter_makes_typing_send():
     a = one(
         'newline = "enter"\nargs.text = { type = "text" }\n'

@@ -155,7 +155,7 @@ FAIL_CODES = {
 PARAMS: dict[str, tuple[str, ...]] = {
     "focus": ("app", "view", "switch", "spot", "window", "tab"),
     "click": ("target", "button", "double", "check"),
-    "type": ("text", "newline", "target", "placeholder", "plain"),
+    "type": ("text", "newline", "target", "placeholder", "plain", "shows"),
     "fill": ("field", "text", "nth"),
     "send": ("target", "placeholder", "region"),
     "press": ("keys",),
@@ -1232,7 +1232,28 @@ class Runner:
             if i < len(parts) - 1:
                 self.ex.press(newline)
         self.ex.answer()
+        if "shows" in p:
+            self._shows(str(p["shows"]), parts[-1], s.timeout_s)
         return f"{len(given)} characters" + (f", newlines as {newline}" if len(parts) > 1 else "")
+
+    def _shows(self, region: str, text: str, timeout: float) -> None:
+        """The text typed shows in region: its start or its end, as a field too short for it
+        shows one of them. Keys typed while the caret is elsewhere go nowhere, and a key
+        that submits the field afterwards would submit what it held before."""
+        end = self.ex.now() + timeout
+        while True:
+            snap = self._look()
+            regions = self._regions(snap)
+            if region in regions and _typed(inside(snap.lines, regions[region]), text):
+                return
+            if self.ex.now() >= end:
+                raise _Fail(
+                    f"the text typed does not show in {region} after {timeout:g} s, so "
+                    "nothing was submitted: the caret was not in the field. Where the keys "
+                    "went is not known: read the screen",
+                    code="not_landed",
+                )
+            self.ex.wait(POLL_S)
 
     def _fields(self, snap: Snapshot) -> list[Box]:
         """The screen's input fields from the pixels (core.elements)."""
@@ -2721,6 +2742,19 @@ def _shown(pool: list[Line], line: str) -> bool:
     return bool(want) and any(
         want in (have := _compact(ln.text)) or _close(want, have) for ln in [*pool, *_wrapped(pool)]
     )
+
+
+SHOWN = 24  # characters of a typed text's start or end looked for in its field
+
+
+def _typed(pool: list[Line], text: str) -> bool:
+    """Whether text typed into a one-row field shows there: its first or last SHOWN
+    characters, compared as _shown compares."""
+    want = _compact(text)
+    if not want:
+        return True
+    have = [_compact(ln.text) for ln in pool]
+    return any(w in h or _close(w, h) for w in {want[:SHOWN], want[-SHOWN:]} for h in have)
 
 
 def _close(want: str, have: str) -> bool:
