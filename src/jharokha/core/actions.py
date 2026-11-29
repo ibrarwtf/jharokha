@@ -473,10 +473,10 @@ PICKER_FADE_S = 0.5  # s a taskbar window picker takes to open or close
 def picked(before: Snapshot, after: Snapshot, icon: tuple[int, int]) -> list[Line]:
     """The window titles of the picker a taskbar click opened, left to right: lines in the
     band just past the bar (below a bar at the top, above one at the bottom), around the
-    icon, that the click brought. The pointer resting on the icon keeps its picker open
-    (neither Esc nor another click closes it), so titles already there count too
-    when every one of them ends in the ellipsis a picker cuts titles with, so that a name
-    in the app's own text there is never clicked. Empty when no picker shows."""
+    icon, that stand on a picker's card (_on_card), so that a name in a window's own text
+    there is never clicked. The pointer resting on the icon keeps its picker open (neither
+    Esc nor another click closes it), so titles already there before the click count like
+    new ones. Empty when no picker shows."""
     x, y = icon
     if after.frame is None:
         return []  # text alone cannot tell a picker from a window that came up there
@@ -486,7 +486,7 @@ def picked(before: Snapshot, after: Snapshot, icon: tuple[int, int]) -> list[Lin
         if top
         else (y - PICKER_BAND[1], y - PICKER_BAND[0])
     )
-    band = sorted(
+    return sorted(
         (
             ln
             for whole in after.lines
@@ -498,11 +498,6 @@ def picked(before: Snapshot, after: Snapshot, icon: tuple[int, int]) -> list[Lin
         ),
         key=lambda ln: ln.box[0],
     )
-    seen = {(ln.text, ln.box[0] // 4, ln.box[1] // 4) for ln in before.lines}
-    if new := [ln for ln in band if (ln.text, ln.box[0] // 4, ln.box[1] // 4) not in seen]:
-        return new
-    cut = [ln for ln in band if _ELLIPSIS_END.search(ln.text)]
-    return band if band and len(cut) == len(band) else []
 
 
 PICKER_FLAT = 5  # brightness levels across a card: its plain colour, the tile under the pointer
@@ -572,7 +567,6 @@ def _on_card(frame: Frame, box: Box, icon_x: int) -> bool:
     return PICKER_TALL[0] * h <= bottom - top <= PICKER_TALL[1] * h
 
 
-_ELLIPSIS_END = re.compile(r"(\.\.\.|…)\s*$")
 TITLE_GAP = 24  # px between words that parts two picker titles OCR read as one line
 
 

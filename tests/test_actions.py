@@ -1587,9 +1587,10 @@ def test_a_taskbar_window_picker_gives_its_titles_and_only_them() -> None:
         a.text,
         b.text,
     ]
-    # left open under the pointer: old lines count when named, or all cut with an ellipsis
+    # left open under the pointer with another window in it now: the title that stayed
+    # where it was counts beside the new one, cut with an ellipsis or not
     plain = ln(("Weekly", 467), ("notes", 514))
-    assert not actions.picked(snap(header, a, plain), snap(header, a, plain), icon)  # one not cut
+    assert len(actions.picked(snap(header, plain), snap(header, a, plain), icon)) == 2
     # the app's own text beside the card is not on it
     assert len(actions.picked(snap(header, a, b), snap(header, a, b), icon)) == 2
     assert not actions.picked(snap(header), snap(header), icon)  # never the app's text
