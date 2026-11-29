@@ -5,22 +5,24 @@ and a fake clock only."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from mcp import Client
 
-from jharokha.core import apps, ledger
+from jharokha.core import apps, glyphs, ledger, people
 from jharokha.core.ledger import Gate, Ledger, Observer, Sight, Store, Watcher
 from jharokha.core.models import Line, Word
 from jharokha.core.screen import Screen
 from jharokha.core.session import Session
 from jharokha.core.shell import MARK
 from jharokha.server import build_server
-from tests.conftest import FakeSource
+from tests.conftest import FakeSource, lines_for
 
 T0 = datetime(2030, 3, 14, 9, 0, 0).timestamp()
 
@@ -147,6 +149,15 @@ def test_commands_from_state_rows_typed_by_hand_or_run_cleared() -> None:
     assert run["command"] is None and run["code"] == 1 and run["last"] == ["alpha", "beta"]
     wrapped = [state(2), "> cls; . { dir } 2>&1 | Out-String -Stream | jk", "   1 x", state(3)]
     assert ledger.commands(wrapped)[0]["command"] == "dir"
+    # jharokha's own: typed wrapped, or the numbered output a cleared run leaves (a row the
+    # terminal wrapped carries no number); a command typed by hand is not.
+    assert run["own"] and ledger.commands(wrapped)[0]["own"] and not got[0]["own"]
+    long = ["   1 alpha", "a wrapped tail", "   2 beta", state(7), "> "]
+    assert ledger.commands(long)[0]["own"]
+    scrolled = ["2030 was a year", "Reply from host", state(7), "> "]
+    assert not ledger.commands(scrolled)[0]["own"]
+    setup = [*glyphs.ALPHABET, state(1), "> "]  # terminal.setup's own output
+    assert ledger.commands(setup)[0]["own"]
     # Still running: no state row after it yet, nothing stored.
     assert ledger.commands([state(8), "> ping host", "Reply from host"]) == []
     assert ledger.commands(typed)[0]["key"] == got[0]["key"]  # keyed by its state row
@@ -201,6 +212,66 @@ def test_messages_seen_again_and_titles_read_twice_are_stored_once(tmp_path: Pat
     assert ledger._chat("Wren Odu..., +2 (2 Chat Shared Notes +1") == "Wren Odu..., +2"
 
 
+def test_a_chat_name_without_the_icons_tabs_and_pencil_around_it() -> None:
+    assert ledger._chat("Juno Pell (Guest) Chat +4") == "Juno Pell (Guest)"
+    assert ledger._chat("o Wren Odu... , +2 (2 Chat Shared Notes +1") == "Wren Odu... , +2"
+    assert ledger._chat("JP Juno Pell Chat Shared") == "Juno Pell"
+    assert ledger._chat("QA desk Chat Shared") == "QA desk"  # not initials of the rest
+    # The comma before a group's count, lost by OCR, comes back: it tells group from person.
+    assert ledger._chat("Wren.  +2 42") == "Wren., +2"
+    assert ledger._chat("@ Chat") == "" and ledger._chat("Chat v") == ""
+
+
+def header(rows: list[tuple[str, int, int]], table: dict[str, Any] | None = None) -> str:
+    """_header_chat over a header region holding rows, with an optional people map."""
+    cat = apps.load(None)
+    if table:
+        cat = dataclasses.replace(cat, people=people.parse(table))
+    box = (300, 0, 340, 120)
+    session = SimpleNamespace(catalog=cat, place=lambda *_: (box, "header"))
+    at = SimpleNamespace(ident=SimpleNamespace(app="teams", view="chat"))
+    return ledger._header_chat(session, at, lines_for(rows))  # type: ignore[arg-type]
+
+
+def test_the_chat_is_the_header_row_under_the_title_bar_by_its_id_when_mapped() -> None:
+    bar = [("Search", 310, 8), ("JP", 560, 8), ("x", 620, 8)]
+    assert header([*bar, ("JP Juno Pell Chat Shared +2", 310, 60)]) == "Juno Pell"
+    # A narrow window puts the tabs on a row of their own under the name.
+    assert header([*bar, ("Kite club", 310, 60), ("Chat", 310, 90)]) == "Kite club"
+    assert header([*bar, ("Kite club", 310, 50), ("Join", 310, 70)]) == "Kite club"
+    table = {
+        "people": {"juno": {"names": ["Juno Pell"]}, "wren": {"names": ["Wren Oduya"]}},
+        "chats": {"kites": {"names": ["Wren Oduya, +2"], "members": ["wren", "juno"]}},
+    }
+    assert header([*bar, ("JP Juno Pell Chat Shared", 310, 60)], table) == "juno"
+    assert header([*bar, ("Wren.  +2 42", 310, 60), ("Chat", 310, 90)], table) == "kites"
+    # A tooltip over the header hangs a line of its own under the name.
+    tip = [("Juno Pell", 310, 60), ("(Guest)", 310, 75), ("Chat", 310, 90)]
+    assert header([*bar, *tip], table) == "juno"
+    assert header(bar) == ""
+
+
+def test_a_command_jharokha_ran_is_stored_from_its_result_not_again_from_the_screen(
+    tmp_path: Path,
+) -> None:
+    s = store(tmp_path, Clock())
+    out = {"ok": True, "fields": {"ok": True}, "output": ["a", "b"], "exit_code": 0}
+    result = f"action=terminal.run ok=true\n<screen_text>{json.dumps(out)}\n</screen_text>"
+    args = {"action": "terminal.run", "args": {"command": "ls"}}
+    entry = ledger.job("jharokha_do", args, result, None)
+    assert entry is not None
+    s.add(entry)
+    o = Observer(None, s)  # type: ignore[arg-type]
+    cleared = ["   1 a", "   2 b", state(3), "> "]
+    by_hand = [state(3), "> git log", "one commit", state(4), "> "]
+    o.saw(Sight("terminal", "shell", partial=True, commands=ledger.commands(cleared)))
+    o.saw(Sight("terminal", "shell", partial=True, commands=ledger.commands(by_hand)))
+    got = [e for e in s.entries() if e["kind"] == "terminal"]
+    assert [(e.get("by"), e["command"]) for e in got] == [("jharokha", "ls"), (None, "git log")]
+    now = datetime.fromtimestamp(got[0]["t"])
+    assert "terminal (jharokha) > ls => ok=true exit=0 | a | b" in ledger.line(got[0], now)
+
+
 def test_the_watcher_stands_back_while_a_tool_call_runs(tmp_path: Path) -> None:
     src = FakeSource([("Quarterly notes", 10, 10)])
     t = Clock(0.0)
@@ -236,12 +307,21 @@ def test_job_lines_say_what_an_input_did_and_typed_text_only_by_length() -> None
         None,
     )
     assert did == {
-        "kind": "job",
+        "kind": "terminal",
         "app": "terminal",
-        "did": "do terminal.run",
-        "what": "make test",
-        "result": "ok exit=2",
+        "by": "jharokha",
+        "command": "make test",
+        "ok": False,
+        "code": 2,
+        "last": [],
     }
+    timeout = ledger.job(
+        "jharokha_do",
+        {"action": "terminal.run", "args": {"command": "make test"}},
+        'action=terminal.run ok=false\n<screen_text>{"ok": false, "failed": {"code": "timeout"}}',
+        None,
+    )
+    assert timeout is not None and timeout["kind"] == "job" and timeout["result"] == "timeout"
     typed = ledger.job("jharokha_act", {"op": "type", "text": "secret words"}, "op=type", None)
     assert typed is not None and typed["what"] == "(12 chars)" and "secret" not in str(typed)
     refused = ledger.job("jharokha_act", {"op": "click", "target": [3, 4]}, None, "wrong_app")

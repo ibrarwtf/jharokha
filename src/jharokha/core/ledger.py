@@ -9,10 +9,11 @@ changed, and what it shows becomes events, not screenshots:
 
 - focus: the app in front and its title (a chat's name, a terminal tab, a browser page's
   title and host), when that changes
-- terminal: each command a prepared tab ended (core.shell's state rows): the command when
-  it is on screen, ok and exit code, its last lines
-- teams: each message seen in a thread (chat, sender, time, text), once
-- outlook: each mail seen in the list (sender, subject, time), once
+- terminal: each command terminal.run ended, from its result (the command, ok and exit
+  code, its last lines), and each other command a prepared tab ended (core.shell's state
+  rows): the command when it is on screen, ok and exit code, its last lines
+- teams: each message seen in a thread (chat, sender, time, text), once; the chat as the
+  header names it, by its people-map id when the map knows it
 - job: what jharokha's own act and do calls did and how they ended
 - gap: a time the ledger was paused
 
@@ -43,9 +44,9 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 
-from jharokha.core import listread, readers
+from jharokha.core import glyphs, listread, readers
 from jharokha.core import shell as sh
-from jharokha.core.locate import unwrapped
+from jharokha.core.locate import row_texts, unwrapped
 from jharokha.core.models import Box, Frame, Line, Word, inside, union, within
 from jharokha.core.screen import Screen, ScreenError, Source
 from jharokha.core.session import Session, Where
@@ -223,35 +224,53 @@ class Sight:
     host: str = ""
     commands: list[dict[str, Any]] = field(default_factory=list)
     messages: list[dict[str, Any]] = field(default_factory=list)
-    mails: list[dict[str, Any]] = field(default_factory=list)
     partial: bool = False  # only the focus region was read: app and title are the last ones
 
 
 # The input row under a state row (core.shell), and a line the `jk` filter numbered.
 _INPUT = re.compile(r"^[>v≥]\s?(.*)$")
 _NUMBERED = re.compile(r"^\s{0,3}\d+(?: (.*))?$")
-# What terminal.run types around a command (core.shell.wrapped).
+# What terminal.run types around a command (core.shell.wrapped), and the lines that page
+# its output again (core.shell.page): all of them pipe into `jk`.
 _WRAPPED = re.compile(r"^(?:cls;\s*)?\.\s*\{\s*(.*?)\s*\}\s*2>&1\s*\|\s*Out-String.*$")
+_OWN = re.compile(r"^cls;|\|\s*jk\b")
+_NUMBER = re.compile(r"^\s{0,4}(\d+)(?: |$)")
+
+
+def _jk(rows: list[str]) -> bool:
+    """Whether rows are output the `jk` filter numbered: most rows carry a number, one up
+    from the last (a wrapped row carries none). One number among other rows can be any
+    output's."""
+    ns = [int(m[1]) for r in rows if (m := _NUMBER.match(r))]
+    enough = 2 * len(ns) >= len(rows) > 0 and len(ns) >= min(2, len(rows))
+    return enough and all(b == a + 1 for a, b in zip(ns, ns[1:], strict=False))
 
 
 def commands(rows: list[str]) -> list[dict[str, Any]]:
     """Each command a prepared tab shows ended: the state row that ended it (its counter,
     date and time key it), ok and exit code, the command when its own prompt is still on
-    screen (a run that cleared the screen leaves only its output), and its last lines."""
+    screen (a run that cleared the screen leaves only its output), and its last lines.
+    own: jharokha typed it (terminal.run, a page of its output), whose result says more
+    than the screen: the command, which the cleared screen no longer shows."""
     ps = sh.prompts(rows)
     out = []
     for i, q in enumerate(ps):
         p = ps[i - 1] if i else None
         body = rows[p.row + 1 if p else 0 : q.row]
         command = None
+        own = False
         if p is not None:
             m = _INPUT.match(body[0]) if body else None
             if not m:
                 continue
             command, body = m[1].strip(), body[1:]
+            own = bool(_OWN.search(command))
             if w := _WRAPPED.match(command):
                 command = w[1]
         shown = [r for r in body if r.strip()]
+        # terminal.setup clears the screen and prints the glyph alphabet.
+        setup = any(r.strip().startswith(glyphs.ALPHABET[1][:12]) for r in shown)
+        own = own or (command is None and (_jk(shown) or setup))
         if shown and all(_NUMBERED.match(r) for r in shown):
             shown = [(_NUMBERED.match(r) or [None, ""])[1] or "" for r in shown]
             shown = [r for r in shown if r.strip()]
@@ -265,6 +284,7 @@ def commands(rows: list[str]) -> list[dict[str, Any]]:
                 "code": q.code,
                 "ended": q.time,
                 "last": [_cut(r, 160) for r in shown[-LAST_LINES:]],
+                "own": own,
             }
         )
     return out
@@ -371,10 +391,8 @@ def look(
         rows = _shell_rows(session, at, lines)
         sight.commands = commands(rows) if rows else []
     elif app == "teams":
-        sight.title = "" if partial else _chat(_region_text(session, at, "header", lines))
+        sight.title = "" if partial else _header_chat(session, at, lines)
         sight.messages = _items(session, at, "thread", lines)
-    elif app == "outlook" and not partial:  # the focus is the reading pane, not the list
-        sight.mails = _items(session, at, "list", lines)
     elif app == "browser" and not partial:
         placed = session.place(at, app, view, "tabs")
         if placed:
@@ -395,16 +413,32 @@ def _shell_rows(session: Session, at: Where, lines: list[Line]) -> list[str] | N
     return sh.split(unwrapped(inside(shaped, box), box[0] + box[2]))
 
 
-def _region_text(session: Session, at: Where, name: str, lines: list[Line]) -> str:
-    placed = session.place(at, at.ident.app or "", at.ident.view or "", name)
+def _header_chat(session: Session, at: Where, lines: list[Line]) -> str:
+    """The open chat as the header shows it: its people-map id when the map knows it (as
+    the teams actions name a chat), else its name. The header region placed on its pane
+    also holds the window's title bar above the name, and in a narrow window the thread's
+    tabs on a row of their own below it."""
+    app, view = at.ident.app or "", at.ident.view or ""
+    placed = session.place(at, app, view, "header")
     if placed is None:
         return ""
-    mine = reading_order(inside(lines, placed[0]))
-    return _cut(mine[0].text, 120) if mine else ""
+    reg = session.catalog.apps[app].views[view].regions["header"]
+    rows = [r for r in row_texts(inside(lines, placed[0])) if not _TITLE_BAR.search(r)]
+    rows = [r for r in rows if not reg.banner or fold(r) != fold(reg.banner)]
+    people = session.catalog.people
+    named = [
+        (bool(_TABS.search(r)), bool(cid), i, cid or _cut(n, 120))
+        for i, r in enumerate(rows)
+        if (n := _chat(r))
+        for cid in [people.chat_in(n) or people.chat_in(r)]
+    ]
+    # The row with the tabs is the name's; else the lowest a chat of the map is named on
+    # (a tooltip may hang below the name), else the lowest: the title bar is above it.
+    return max(named)[3] if named else ""
 
 
 def _items(session: Session, at: Where, name: str, lines: list[Line]) -> list[dict[str, Any]]:
-    """A list region's messages or mails, as the region's reader makes them (core.readers),
+    """A thread region's messages, as the region's reader makes them (core.readers),
     with the people map when apps.toml has one; items cut at the region's top are left
     for a read that shows them whole."""
     app, view = at.ident.app or "", at.ident.view or ""
@@ -429,28 +463,48 @@ def _items(session: Session, at: Where, name: str, lines: list[Line]) -> list[di
                 continue
             out.append({"key": k, "sender": _cut(sender, 80), "time": it.clock or it.time})
             out[-1]["text"] = text
-        elif it.kind == "mail":
-            out.append(
-                {
-                    "key": k,
-                    "sender": _cut(it.title, 80),
-                    "subject": _cut(it.subtitle, 200),
-                    "time": it.time,
-                }
-            )
     return out
 
 
-# The thread's tabs beside a chat's name in its header (`Chat  Shared  Notes  +1`).
-_TABS = re.compile(r"\s*\bChat\s+(?:Shared|Files|Notes|Photos)\b.*$", re.I)
+# The thread's tabs beside a chat's name in its header (`Chat  Shared  Notes  +1`), or
+# their count alone when the window is narrow (`Chat +4`).
+_TABS = re.compile(r"\s*\bChat\s+(?:Shared|Files|Notes|Photos|Recap|Join|\+\d+)\b.*$", re.I)
+# A row of tabs alone, an icon read as a letter in front (`@ Chat`) or its menu's arrow
+# after it (`Chat v`).
+_TAB_ROW = re.compile(r"^\S{0,2}\s*Chat(?:\s+\S{1,2})?$", re.I)
+# The window's title bar ends at its close button, read as a letter.
+_TITLE_BAR = re.compile(r"\s[xX×]$|^[xX×]$")
+# The rename pencil after a group's count (`+2 (2`, `+2 42`), or alone (`(2`).
+_PENCIL = re.compile(r"(?:(?<=\+\d)|(?<=\+\d\d))\s+\S{1,3}$|\s+\(\S?$")
 
 
 def _chat(header: str) -> str:
     """A chat's name from its header row: the tabs after it cut off, with the rename
-    pencil OCR reads as a bracket and a digit (`(2`), and an avatar's initials or a digit
-    read alone dropped."""
-    name = re.sub(r"\s+\(\S?$", "", _TABS.sub("", header)).strip(" ,(")
+    pencil OCR reads as a bracket and a digit (`(2`), a presence icon or an avatar's
+    initials in front, and an avatar's initials or a digit read alone dropped."""
+    if _TAB_ROW.match(header.strip()):
+        return ""
+    name = _PENCIL.sub("", _TABS.sub("", header)).strip(" (")
+    # A group's count follows a comma (`Ana Ald…, +2`), which OCR drops at times; without
+    # it the name reads as the person's.
+    name = re.sub(r"(?<=[^,\s])\s+(\+\d+)$", r", \1", name)
+    words = name.split()
+    if len(words) > 1 and (len(words[0].strip("()")) <= 1 or _initials(words[0], words[1:])):
+        name = " ".join(words[1:])
     return "" if len(name) <= 2 else name
+
+
+def _initials(head: str, rest: list[str]) -> bool:
+    """Whether head is an avatar's initials of the name rest: its first letter and the
+    first letter of a later word (`FK Fay Kerr`); a name's own short first word is not."""
+    first = [w[0] for w in rest if w[:1].isalpha()]
+    return (
+        len(head) == 2
+        and head.isupper()
+        and bool(first)
+        and head[0] == first[0].upper()
+        and head[1] in (c.upper() for c in first[1:])
+    )
 
 
 def _alike(a: str, b: str) -> bool:
@@ -510,7 +564,10 @@ class Observer:
                 self.focus = here
         title = self.focus[1] if self.focus else ""
         for c in sight.commands:
-            e = {k: v for k, v in c.items() if k != "key"} | {"kind": "terminal", "app": app}
+            if c["own"]:
+                continue  # its job entry has it, from the run's result
+            e = {k: v for k, v in c.items() if k not in ("key", "own")}
+            e |= {"kind": "terminal", "app": app}
             n += self.store.add(e | {"tab": title}, c["key"])
         for m in sight.messages:
             e = {k: v for k, v in m.items() if k != "key"}
@@ -519,9 +576,6 @@ class Observer:
                 # Not by the chat: its name in the header reads differently from look to look.
                 _key("teams", m["key"]),
             )
-        for m in sight.mails:
-            e = {k: v for k, v in m.items() if k != "key"}
-            n += self.store.add(e | {"kind": "outlook", "app": app}, _key("outlook", m["key"]))
         return n
 
 
@@ -677,6 +731,8 @@ def job(tool: str, args: Mapping[str, Any], result: Any, code: str | None) -> di
             ended = "ok" if ok and ok[1] == "true" else (failed[1] if failed else "failed")
             code = ended + (f" exit={exit_code[1]}" if exit_code else "")
         app = action.partition(".")[0]
+        if action == "terminal.run" and (ran := _ran(text)) is not None:
+            return {"kind": "terminal", "app": app, "by": "jharokha", "command": _cut(what)} | ran
         what = _cut(what, 200)
         return {"kind": "job", "app": app, "did": f"do {action}", "what": what, "result": code}
     if tool == "jharokha_act":
@@ -693,6 +749,26 @@ def job(tool: str, args: Mapping[str, Any], result: Any, code: str | None) -> di
         code = code or "sent"
         return {"kind": "job", "app": app, "did": f"act {op}", "what": what, "result": code}
     return None
+
+
+def _ran(text: str) -> dict[str, Any] | None:
+    """How a command terminal.run ran ended, from its result: ok, exit code and its last
+    lines; None when it did not end (refused, still running)."""
+    m = re.search(r"\{.*\}", text, re.S)
+    try:
+        got = json.loads(m[0]) if m else None
+    except ValueError:
+        return None
+    if not isinstance(got, dict) or not isinstance(got.get("exit_code"), int):
+        return None
+    fields = got.get("fields")
+    fields = fields if isinstance(fields, dict) else {}
+    output = [str(x) for x in got.get("output") or [] if str(x).strip()]
+    return {
+        "ok": bool(fields.get("ok", got["exit_code"] == 0)),
+        "code": got["exit_code"],
+        "last": [_cut(r, 160) for r in output[-LAST_LINES:]],
+    }
 
 
 def parse_since(since: str | int | float | None, now: datetime) -> datetime:
@@ -728,6 +804,7 @@ def line(e: Mapping[str, Any], now: datetime) -> str:
         return f"{stamp} focus {where}{title}{host}"
     if kind == "terminal":
         tab = f"[{e['tab']}] " if e.get("tab") else ""
+        tab = f"(jharokha) {tab}" if e.get("by") == "jharokha" else tab
         cmd = f"> {e['command']}" if e.get("command") else "(command off screen)"
         status = f"ok={str(e.get('ok')).lower()} exit={e.get('code')}"
         last = "".join(f" | {x}" for x in e.get("last") or [])
@@ -736,9 +813,6 @@ def line(e: Mapping[str, Any], now: datetime) -> str:
         when = f" ({e['time']})" if e.get("time") else ""
         who = f"[{e.get('chat', '')}] {e.get('sender', '')}{when}"
         return f"{stamp} teams {who}: {e.get('text', '')}"
-    if kind == "outlook":
-        when = f" ({e['time']})" if e.get("time") else ""
-        return f"{stamp} outlook {e.get('sender', '')}: {e.get('subject', '')}{when}"
     if kind == "job":
         what = f" {e['what']}" if e.get("what") else ""
         return f"{stamp} job {e.get('did', '')}{what} -> {e.get('result', '')}"
