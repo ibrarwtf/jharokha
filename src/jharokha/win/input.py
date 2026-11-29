@@ -269,6 +269,9 @@ def scroll(hwnd: int, x: int, y: int, ticks: int) -> None:
     """Wheel ticks at client point (x, y); negative scrolls down."""
     sign = 1 if ticks > 0 else -1
     with _active(hwnd, x, y):
+        # The session scrolls what is under the pointer it last saw: a wheel event sent
+        # before the client has passed the move on turns over where the pointer was parked.
+        time.sleep(0.05)
         # One event carries several ticks (a free-spinning wheel does the same), so a long
         # scroll costs a few events, not a pause per tick.
         for left in range(abs(ticks), 0, -WHEEL_BATCH):
