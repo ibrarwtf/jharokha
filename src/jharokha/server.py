@@ -1448,7 +1448,7 @@ def build_server(
         policy applies: in Teams a newline is Shift+Enter, and keys that send or submit
         (Enter in Teams or a browser, Ctrl+Enter or Alt+S in Outlook) are refused unless
         allow='irreversible', which you pass only when the user asked for exactly that,
-        with expect (the app or app.view it is meant for: 'teams.chat'). Afterwards it
+        best with expect (the app or app.view it is meant for: 'teams.chat'). Afterwards it
         waits for the screen to change and settle (or until a text appears, or
         {regex|gone|ready, timeout_s}; a text or regex counts only where it is new since
         the input) and says changed=true, or false: nothing happened. Then per show:
@@ -1458,16 +1458,18 @@ def build_server(
         remote session is real."""
         if op not in OPS:
             raise ScreenError("bad_argument", f"op is one of {', '.join(OPS)}")
-        if allow == "irreversible" and expect is None:
-            # Without expect only the policy of whatever is in front applies, and the app
-            # in front may have changed since the caller looked: a key that sends would
-            # send there.
-            raise ScreenError(
-                "bad_argument",
-                "allow='irreversible' needs expect: pass the app or app.view you read last "
-                "('terminal', 'teams.chat'). Nothing was sent.",
-            )
         w, frame = screen.frame(window_title)
+        if allow == "irreversible" and expect is None:
+            # Without expect only the policy of whatever is in front applies: a key that
+            # sends is safe there only while the taskbar can say the window in front is
+            # the one the caller last looked at.
+            if seen["front"] is None or front_of(frame) is None:
+                raise ScreenError(
+                    "bad_argument",
+                    "allow='irreversible' needs expect while the taskbar does not show which "
+                    "window is in front: pass the app or app.view you read last ('terminal', "
+                    "'teams.chat'). Nothing was sent.",
+                )
         point, how = None, ""
         if target is not None:
             point, how = point_of(window_title, target, frame)

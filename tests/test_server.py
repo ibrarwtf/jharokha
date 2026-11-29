@@ -1053,6 +1053,22 @@ async def test_input_is_refused_when_another_window_came_forward_since_the_last_
         assert not r.is_error and any(t.startswith("typed hello") for t, _, _ in source.items)
 
 
+async def test_a_key_that_sends_needs_no_expect_while_the_taskbar_shows_the_same_window():
+    source = Busy([("Build succeeded", 10, 10)])
+    state: dict[str, int | None] = {"active": 0}
+    with_taskbar(source, state)
+    catalog = apps.catalog(apps.parse(POLICY_APP))
+    async with Client(build_server(source, allow_input=True, catalog=catalog)) as c:
+        await c.call_tool("jharokha_status", {})
+        args = {"op": "press", "keys": "enter", "allow": "irreversible", "show": "none"}
+        r = await c.call_tool("jharokha_act", args)
+        assert not r.is_error and source.items[-1][0] == "pressed enter"
+        n = len(source.items)
+        state["active"] = 1  # another window came forward: the key is not sent there
+        r = await c.call_tool("jharokha_act", args)
+        assert r.is_error and text(r).startswith("front_changed") and len(source.items) == n
+
+
 def with_tabs(source: FakeSource, state: dict[str, int | None]) -> None:
     """source's frames with a dark terminal's tab strip along the top: three tabs 120 px
     wide, the one state["tab"] names cut out of the strip in the body's colour."""
@@ -1133,8 +1149,11 @@ async def test_a_learnt_taskbar_place_decides_expect_and_the_policy(source, monk
         r = await c.call_tool("jharokha_act", {"op": "type", "text": "x", "expect": "terminal"})
         assert r.is_error and "the taskbar shows chat in front" in text(r)
         assert "expect='generic'" not in text(r)
+        # generic names no app, and the place's policy holds under it all the same
+        r = await c.call_tool("jharokha_act", {"op": "press", "keys": "enter", "expect": "generic"})
+        assert r.is_error and text(r).startswith("irreversible: enter is irreversible"), text(r)
         r = await c.call_tool("jharokha_act", {"op": "type", "text": "x", "expect": "generic"})
-        assert r.is_error and "pass expect='chat'" in text(r)
+        assert not r.is_error, text(r)
         r = await c.call_tool("jharokha_act", {"op": "type", "text": "x", "expect": "chat"})
         assert not r.is_error, text(r)
 

@@ -308,8 +308,11 @@ def test_a_known_taskbar_place_decides_the_app_whatever_the_text_says():
     with pytest.raises(WrongApp, match="the taskbar shows browser in front") as e:
         check_front("teams", "teams", "chat", 1.0, known="browser")  # a dialog's text
     assert e.value.front == "browser" and e.value.placed
+    # generic names no app: it holds on a screen nothing recognises, wherever it is
+    check_front("generic", "generic", "screen", 0.9, known="browser")
+    check_front("generic", "teams", "chat", 0.3, known="browser")
     with pytest.raises(WrongApp):
-        check_front("generic", "generic", "screen", 0.9, known="browser")
+        check_front("generic", "browser", "page", 0.9, known="browser")
     with pytest.raises(WrongApp, match="does not read as calendar") as e:
         check_front("outlook.calendar", "outlook", "mail", 1.0, known="outlook")
     code, msg = refusal(e.value)
@@ -326,7 +329,7 @@ def test_a_refusal_by_place_names_the_app_in_front_and_no_step_that_cannot_work(
     assert code == "wrong_app" and "teams in front" in msg
     assert "{'spot': 'taskbar.terminal'}" in msg and "expect='generic'" not in msg
     with pytest.raises(WrongApp) as e:
-        check_front("generic", "generic", "screen", 0.9, known="teams")
+        check_front("generic", "teams", "chat", 0.9, known="teams")
     assert "expect='teams'" in refusal(e.value)[1]
 
 

@@ -46,8 +46,9 @@ ANY = "any"  # expect when the app is in no definition
 # expect for the screen no definition recognises (core.apps.GENERIC, which imports this
 # module): it holds whenever nothing is recognised, at any confidence, since a generic
 # screen's confidence says how far the best app fell short, not how sure it is; and while
-# an app is recognised below EXPECT_CONFIDENCE, which is not surely that app either. A
-# taskbar place learnt as an app (core.front.Places) is that app, never generic.
+# an app is recognised below EXPECT_CONFIDENCE, which is not surely that app either. On a
+# taskbar place learnt as an app (core.front.Places) it holds the same way, and that app's
+# policy applies.
 GENERIC = "generic"
 MODIFIERS = ("ctrl", "alt", "shift", "win")
 _ALIASES = {"return": "enter", "escape": "esc", "control": "ctrl", "del": "delete"}
@@ -432,12 +433,17 @@ def check_front(
     when given, it decides, whatever the text shows now, and a view asked for must still be
     the one identified. Otherwise the text does: expect is what was identified, at
     min_confidence or more, or below it with a lead (core.identify.Identity.lead) of
-    EXPECT_LEAD or more over every other app. 'generic' holds on a place known as no app,
-    while nothing is recognised at min_confidence."""
+    EXPECT_LEAD or more over every other app. 'generic' holds while nothing is recognised
+    at min_confidence, on a known place too (a document open in a known app)."""
     if expect == ANY:
         return
     want_app, _, want_view = expect.partition(".")
+    unsure = app == GENERIC or (app is not None and confidence < min_confidence)
     if known is not None:
+        if want_app == GENERIC and unsure:
+            # the caller names no app, only a screen nothing recognises: the place's app
+            # still gives the policy, so its keys that send stay behind allow
+            return
         if known != want_app:
             raise WrongApp(
                 f"expected {expect} in front, but the taskbar shows {known} in front",
@@ -455,7 +461,7 @@ def check_front(
             )
         return
     on = f"{app} {view}, confidence {confidence}" if app else "a lock screen or nothing known"
-    if want_app == GENERIC and (app == GENERIC or (app and confidence < min_confidence)):
+    if want_app == GENERIC and unsure:
         return
     if app != want_app or (want_view and view != want_view):
         raise WrongApp(f"expected {expect} in front, but the screen shows {on}", want_app, app)
