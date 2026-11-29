@@ -1833,10 +1833,17 @@ class Runner:
         command still running. The line cannot be checked letter by letter before the font
         is known: it is sent once the screen holds still, and the state row is what tells
         it ran."""
-        snap = self._look()
-        self._guard(snap)
-        rows = self._rows(snap, p)
-        self._shell_only(rows)
+        # A tab opened a moment ago shows PowerShell's banner a second or two before its
+        # prompt: waited for, as a run waits for its idle prompt.
+        end = self.ex.now() + TIMEOUT_S
+        while True:
+            snap = self._look()
+            self._guard(snap)
+            rows = self._rows(snap, p)
+            self._shell_only(rows)
+            if sh.idle(rows) is not None or sh.at_prompt(rows) or self.ex.now() >= end:
+                break
+            self.ex.wait(POLL_S)
         if sh.idle(rows) is None and not sh.at_prompt(rows):
             raise _Fail(
                 "nothing was sent: the tab in front shows no shell prompt waiting at its "

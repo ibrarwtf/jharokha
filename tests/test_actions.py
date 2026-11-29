@@ -961,6 +961,27 @@ def test_a_tab_running_claude_code_is_no_shell_for_any_terminal_action():
     assert not r.ok and r.failed["code"] == "no_prompt" and ex.inputs == []  # type: ignore[index]
 
 
+def test_setup_in_a_tab_just_opened_waits_for_its_prompt_under_the_banner():
+    """A new tab draws PowerShell's banner a moment before its prompt: setup waits for the
+    prompt rather than refusing no_prompt, and sends nothing before it shows."""
+
+    class Opening(Shell):
+        looks = 0
+
+        def read(self) -> Snapshot:
+            self.looks += 1
+            self.running = self.looks < 4
+            if self.running:
+                assert self.inputs == []
+            return super().read()
+
+    ex = Opening([], prepared=False)
+    ex.rows = ["PowerShell 7.9.1"]
+    r = Runner(ex).run(actions.builtin()["terminal.setup"], {})
+    assert r.ok and r.fields["prepared"] is True and ex.looks >= 4
+    assert ex.inputs[0].startswith("type function prompt")
+
+
 def test_setup_prepares_again_and_learns_the_font():
     class Learning(Shell):
         known = 0

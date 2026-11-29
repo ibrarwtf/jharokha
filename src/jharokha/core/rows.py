@@ -102,7 +102,8 @@ def calibrate(frame: Frame, lines: Sequence[Line], box: Box) -> Grid | None:
     text_h = hs[len(hs) // 2] if hs else None
     # A scrollbar or a border runs down through every row; no glyph is taller than a few
     # rows.
-    across = _drop_runs(ink, axis=0, longest=3 * (text_h or 24)).sum(axis=1)
+    across = _no_marks(_drop_runs(ink, axis=0, longest=3 * (text_h or 24)), text_h or 24)
+    across = across.sum(axis=1)
     if not across.any():
         return None
     if text_h is None:
@@ -149,6 +150,28 @@ def calibrate(frame: Frame, lines: Sequence[Line], box: Box) -> Grid | None:
     return Grid(by + float(oy), float(pitch), bx + float(ox), float(char_w), rows, cols)
 
 
+_RULE = 0.9  # share of a row's pixels inked that makes it a rule, not text
+_LONE = 2.0  # text heights of blank columns that cut a mark at the right edge off the text
+
+
+def _no_marks(ink: np.ndarray, text_h: float) -> np.ndarray:
+    """ink without what is no text but lies across the rows: a rule across the box (the
+    edge of a bar below it) and a mark alone at its right edge (a scrollbar's arrows, too
+    short to be a long run). On a screen of three or four rows they weigh as much as the
+    text: a rule a thousand pixels below the last row can decide the period."""
+    out = ink.copy()
+    out[ink.mean(axis=1) >= _RULE] = False
+    cols = np.flatnonzero(out.any(axis=0))
+    if len(cols) < 2:
+        return out
+    gaps = np.flatnonzero(np.diff(cols) > _LONE * text_h)
+    if len(gaps):
+        start = int(cols[gaps[-1] + 1])
+        if int(cols[-1]) - start <= text_h and ink.shape[1] - int(cols[-1]) <= text_h:
+            out[:, start:] = False
+    return out
+
+
 def _edge(text: np.ndarray, edges: np.ndarray, width: int) -> int:
     """Where the text area ends, in pixels from the box's left: at the first edge (a
     scrollbar, a border, a mark) right of all the text, else at the box's own edge."""
@@ -186,6 +209,24 @@ def _whole(profile: np.ndarray, lo: float, hi: float) -> tuple[float, float] | N
     it holds on two rows, where any period near the pitch puts boundaries in gaps. When
     the best fold is hardly sharper than the next, or the ink fills the cell (a pitch that
     is no whole number, one row), the period is not measurable this way."""
+    got = _folds(profile, lo, hi)
+    if got is None:
+        return None
+    first, folds, width, span = got
+    best = min(span, key=lambda p: width[p] / p)
+    # A pixel off, the rows no longer land on each other and the fold widens; when it
+    # does not, the rows on screen are too few or too unlike to say.
+    if width[best] > _CLEAR * min(width[best - 1], width[best + 1]):
+        return None
+    return _boundary(first, folds[best], best)
+
+
+def _folds(
+    profile: np.ndarray, lo: float, hi: float
+) -> tuple[int, dict[int, np.ndarray], dict[int, float], range] | None:
+    """The profile folded at each whole period in lo..hi and a pixel either side: where its
+    ink starts, the folds, how many pixels of the cell each fold's ink takes up, and the
+    periods in range; None when the range holds none."""
     nz = np.flatnonzero(profile)
     if not len(nz):
         return None
@@ -196,18 +237,16 @@ def _whole(profile: np.ndarray, lo: float, hi: float) -> tuple[float, float] | N
     first_p, last_p = max(3, math.ceil(lo)), min(int(hi), len(prof) - 1)
     if last_p <= first_p:
         return None
-    # How many pixels of the cell the folded ink takes up, the neighbours of the range too.
     folds = {
         p: np.bincount(at % p, weights=prof, minlength=p) for p in range(first_p - 1, last_p + 2)
     }
     width = {p: total * total / float((f * f).sum()) for p, f in folds.items()}
-    best = min(range(first_p, last_p + 1), key=lambda p: width[p] / p)
-    # A pixel off, the rows no longer land on each other and the fold widens; when it
-    # does not, the rows on screen are too few or too unlike to say.
-    if width[best] > _CLEAR * min(width[best - 1], width[best + 1]):
-        return None
-    f = folds[best]
-    # The boundary is the middle of the emptiest quarter of the cell.
+    return first, folds, width, range(first_p, last_p + 1)
+
+
+def _boundary(first: int, f: np.ndarray, best: int) -> tuple[float, float]:
+    """The period and the offset of a boundary: the middle of the emptiest quarter of the
+    fold, the cell."""
     k = max(1, best // 4)
     win = np.convolve(np.concatenate([f, f[:k]]), np.ones(k), "valid")[:best]
     return float(best), float((first + int(np.argmin(win)) + k / 2) % best)
