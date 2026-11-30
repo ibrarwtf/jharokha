@@ -494,16 +494,21 @@ PICKER_FADE_S = 0.5  # s a taskbar window picker takes to open or close
 READY_IN_FRONT_S = 1.0  # s an app found in front gets to show its ready cue
 
 
-def picked(before: Snapshot, after: Snapshot, icon: tuple[int, int]) -> list[Line]:
+def picked(
+    before: Snapshot, after: Snapshot, icon: tuple[int, int], pushed: bool = True
+) -> list[Line]:
     """The window titles of the picker a taskbar click opened, left to right: lines in the
     band just past the bar (below a bar at the top, above one at the bottom), around the
     icon, that stand on a picker's card (_on_card), so that a name in a window's own text
     there is never clicked. The pointer resting on the icon keeps its picker open (neither
     Esc nor another click closes it), so titles already there before the click count like
-    new ones. Empty when no picker shows."""
+    new ones. Empty when no picker shows. pushed: a card the screen's edge pushed off the
+    icon's centre counts (_on_card)."""
     x, y = icon
     if after.frame is None:
         return []  # text alone cannot tell a picker from a window that came up there
+    # A terminal's rows read cell by cell run a picker's titles into the row under them.
+    lines = after.lines if after.raw is None else after.raw
     top = y < after.size[1] / 2
     lo, hi = (
         (y + PICKER_BAND[0], y + PICKER_BAND[1])
@@ -513,12 +518,12 @@ def picked(before: Snapshot, after: Snapshot, icon: tuple[int, int]) -> list[Lin
     return sorted(
         (
             ln
-            for whole in after.lines
+            for whole in lines
             for ln in _titles(whole)
             if lo <= ln.box[1] + ln.box[3] // 2 <= hi
             and abs(ln.box[0] + ln.box[2] // 2 - x) <= PICKER_REACH
             and len(ln.text.strip()) >= 3
-            and _on_card(after.frame, ln.box, x)
+            and _on_card(after.frame, ln.box, x, pushed)
         ),
         key=lambda ln: ln.box[0],
     )
@@ -531,7 +536,7 @@ PICKER_CENTRED = 6  # px a card may sit off the icon it belongs to
 PICKER_EDGE = 8  # px from the screen's edge within which a card is pushed off centre
 
 
-def _on_card(frame: Frame, box: Box, icon_x: int) -> bool:
+def _on_card(frame: Frame, box: Box, icon_x: int, pushed: bool = True) -> bool:
     """A title stands on a window picker's card: a plain rectangle whose top edge is a
     little above the title, centred on the icon (Windows centres it there unless the
     screen's edge pushes it in), tall enough for a thumbnail under the title. A window
@@ -571,8 +576,8 @@ def _on_card(frame: Frame, box: Box, icon_x: int) -> bool:
     mid = (left + right) / 2
     if not (
         abs(mid - icon_x) <= PICKER_CENTRED
-        or (left <= PICKER_EDGE and icon_x < mid)
-        or (right >= width - 1 - PICKER_EDGE and icon_x > mid)
+        or (pushed and left <= PICKER_EDGE and icon_x < mid)
+        or (pushed and right >= width - 1 - PICKER_EDGE and icon_x > mid)
     ):
         return False
     # Down both narrow side margins, any of a few pixels plain: a thumbnail fills the
@@ -616,6 +621,32 @@ def _titled(title: str, want: str) -> bool:
     t = re.sub(r"(\.\.\.|…)\s*$", "", title).strip().lower()
     w = want.strip().lower()
     return bool(t) and (w in t or w.startswith(t))
+
+
+def open_picker(snap: Snapshot) -> tuple[str, list[Line]] | None:
+    """A taskbar window picker open over the screen, as the taskbar spot it belongs to and
+    its titles. While one is open the session's keyboard is the taskbar's: the app under it
+    still reads as the one in front, but keys sent to it go nowhere it shows. Only a picker
+    of two windows or more, side by side, counts (an app with one window comes forward
+    instead), on a card centred on its icon: a lone line, or a status bar or a panel
+    running to the screen's edge near an icon, is an app's own text. The Start button and
+    the search box open panels, never a picker."""
+    for name, spot in snap.spots.items():
+        owner = name.removeprefix("session.taskbar.")
+        if owner == name or owner in NOT_PICKERS or len(spot) < 2:
+            continue
+        titles = picked(snap, snap, (int(spot[0]), int(spot[1])), pushed=False)
+        if len(titles) >= 2 and _one_row(titles):
+            return owner, titles
+    return None
+
+
+NOT_PICKERS = frozenset({"start", "search"})
+
+
+def _one_row(lines: list[Line]) -> bool:
+    mids = [ln.box[1] + ln.box[3] / 2 for ln in lines]
+    return max(mids) - min(mids) <= min(ln.box[3] for ln in lines)
 
 
 def _tab_labels(lines: list[Line], strip: Strip) -> dict[int, Line]:
@@ -664,6 +695,9 @@ class Snapshot:
     frame: Frame | None = None  # the pixels read, for a thread's bubbles
     lead: float | None = None  # core.identify.Identity.lead
     known: str | None = None  # the app learnt at the taskbar place in front (core.front.Places)
+    # Windows OCR's lines when `lines` are reshaped (a terminal's rows read cell by cell):
+    # text over the grid that is no row of it, a window picker's titles, is kept only here
+    raw: list[Line] | None = None
 
 
 class Executor(Protocol):
@@ -959,12 +993,20 @@ class Runner:
             # not a window, so a click alone never brings it forward.
             # A click that showed neither the app nor a picker is followed by one more.
             want = str(p.get("window") or "")
-            before, titles = snap, []
-            after = snap
-            for _click in range(2):
+            before = after = snap
+            # A picker left open (a call before named no window in it) is picked from: a
+            # click on the icon would close it, and the next click open it again.
+            titles = picked(snap, snap, hit.center)
+            for _click in range(0 if titles else 2):
                 self.ex.click(*hit.center)
                 self.ex.settle()
                 self.ex.wait(PICKER_FADE_S)  # a picker fades in after the click
+                after = self._look(fast=True)
+                if _front(after) == app or (titles := picked(before, after, hit.center)):
+                    break
+                # one that closed before it opened again is slower: looked at once more
+                # before another click, which would close it
+                self.ex.wait(PICKER_FADE_S)
                 after = self._look(fast=True)
                 if _front(after) == app or (titles := picked(before, after, hit.center)):
                     break
@@ -1073,6 +1115,15 @@ class Runner:
         want = app or self.action.app
         if snap.locked:
             raise _Refuse("locked", "the session is locked; nothing was sent")
+        if opened := open_picker(snap):
+            owner, titles = opened
+            raise _Refuse(
+                "covered",
+                f"the taskbar's window picker of {owner} ({[t.text for t in titles]}) is open "
+                f"over the screen and holds the session's keyboard, though {_on(snap)}; "
+                f"nothing was sent. Pick a window in it ({owner}.switch with window=) or close "
+                "it (a click on a blank part of the app's window), then retry",
+            )
         if want == guard.ANY or (snap.known is None and snap.app == GENERIC and self._last == want):
             return
         try:
@@ -2637,9 +2688,9 @@ def _why_not_shown(seen: str, line: str) -> str:
     """What a sent line that did not show as sent most likely means, by what showed."""
     if not seen:
         return (
-            "Nothing arrived: read terminal.body; the shell may be busy or not the one in "
-            "front, or the keys went to another window on this computer (jharokha_status: "
-            "foreground)"
+            "Nothing arrived: read terminal.body; the shell may be busy, or something in the "
+            "session holds its keyboard (a taskbar window picker or a menu left open over "
+            "the terminal: close it)"
         )
     if len(seen) < len(line) and sh.looks_like(seen, line[: len(seen)]):
         return (

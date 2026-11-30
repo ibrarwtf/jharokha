@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.42.2
+
+- No key is sent while the session is not the window in front on this computer. Taking the foreground from a window Windows keeps it on now uses a pointer move of no distance, never a Shift tap, which went to that window; when Windows still refuses, input fails `not_foreground` and sends nothing. Every chord checks the front at its own keys, a paste's Escape included.
+- A taskbar window picker left open over the screen holds the session's keyboard while the app under it still reads as the one in front: input to that app is refused `covered`, naming the picker and its titles, instead of typing into nothing and failing `echo_mismatch`.
+- `<app>.switch {window}` picks from a picker already open (a call before named no window in it) instead of clicking the icon again, which closed it; after a click it looks once more for a picker still fading in before clicking again. A picker's titles are found over a terminal whose rows a full read reshaped.
+
 ## v0.42.1
 
 - The ledger lasts only as long as the server that writes it: its file is removed when the server starts (a server killed outright leaves one behind) and when it stops, and nothing is written after that. `jharokha recent` from a shell reads it while the server runs.

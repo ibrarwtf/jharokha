@@ -299,3 +299,55 @@ def test_the_executor_gives_the_window_back_on_its_first_wait_after_an_input(mon
     ex.wait(0.1)
     ex.wait(0.1)
     assert released == [src.title]
+
+
+class LockedUser32(FakeUser32):
+    """Windows keeps the foreground on the user's window: SetForegroundWindow fails."""
+
+    def SetForegroundWindow(self, hwnd: int) -> int:  # noqa: N802
+        return 0
+
+    def GetWindowThreadProcessId(self, hwnd: int, pid: object) -> int:  # noqa: N802
+        return 7
+
+    def AttachThreadInput(self, a: int, b: int, attach: bool) -> int:  # noqa: N802
+        return 1
+
+
+def test_taking_the_foreground_from_a_locked_window_sends_it_no_key(inp, monkeypatch):
+    """The input that earns the foreground goes to the window in front, the user's: a
+    pointer move, never a key. When Windows still refuses, nothing more is tried and the
+    input fails not_foreground with no key sent."""
+
+    class Kernel32:
+        def GetCurrentThreadId(self) -> int:  # noqa: N802
+            return 9
+
+    monkeypatch.setattr(inp, "user32", LockedUser32([OTHER]))
+    monkeypatch.setattr(inp, "kernel32", Kernel32())
+    inp._bring_to_front(SESSION)
+    assert inp.sent and all(i.type == inp.INPUT_MOUSE for i in inp.sent)
+    assert all(i.u.mi.dwFlags == inp.MOUSEEVENTF_MOVE for i in inp.sent)
+    assert all((i.u.mi.dx, i.u.mi.dy) == (0, 0) for i in inp.sent)
+    inp.sent.clear()
+    with pytest.raises(inp.NotForeground):
+        inp.press(SESSION, "escape")
+    assert inp.sent == []
+
+
+def test_a_chord_is_checked_at_its_own_keys(inp, monkeypatch):
+    """The session can lose the front between the check before an action's keys and a
+    chord sent later (a paste's Escape for a terminal's question): no key goes then."""
+    monkeypatch.setattr(inp, "user32", FakeUser32([OTHER]))
+    with pytest.raises(inp.NotForeground):
+        inp._chord(SESSION, inp._vks("escape"))
+    assert inp.sent == []
+
+
+def test_a_pastes_escape_goes_only_to_the_session(inp, clip, monkeypatch):
+    monkeypatch.setattr(inp, "user32", FakeUser32([SESSION, OTHER]))
+    with pytest.raises(inp.NotForeground):
+        inp.paste_line(SESSION, "Get-Date", lambda: True, lambda: (5, 5), timeout_s=1)
+    vks = [i.u.ki.wScan for i in inp.sent]
+    assert vks == [inp.KEYS["ctrl"], ord("V"), ord("V"), inp.KEYS["ctrl"]]  # no Escape
+    assert clip[-1] == "user's text"

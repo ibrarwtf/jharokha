@@ -87,7 +87,7 @@ class SessionExecutor:
         else:
             ident = at.ident
             spots = s.spots(at, ident.app)
-            lines = lines if fast else s.shape(at, lines)
+            raw, lines = lines, (lines if fast else s.shape(at, lines))
             snap = Snapshot(
                 frame.frame_id,
                 size,
@@ -102,6 +102,7 @@ class SessionExecutor:
                 frame=frame,
                 lead=ident.lead,
                 known=self.placed(frame) if self.placed else None,
+                raw=None if lines is raw else raw,
             )
         if fast:
             self._glanced = snap

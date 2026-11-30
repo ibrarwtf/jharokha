@@ -22,7 +22,7 @@ user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32
 
 INPUT_MOUSE, INPUT_KEYBOARD = 0, 1
-MOUSEEVENTF_WHEEL = 0x0800
+MOUSEEVENTF_MOVE, MOUSEEVENTF_WHEEL = 0x0001, 0x0800
 KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, KEYEVENTF_SCANCODE = 0x1, 0x2, 0x4, 0x8
 WHEEL_DELTA = 120
 WHEEL_BATCH = 10  # ticks in one wheel event
@@ -150,9 +150,11 @@ Watch = Callable[[], AbstractContextManager[Seen]]
 def _bring_to_front(hwnd: int) -> None:
     """A process without a window may not take the foreground; attaching to the current
     foreground thread lifts that restriction most of the time. When it does not (the user
-    typed into another window moments ago, which locks the foreground to it), a key tap of
+    typed into another window moments ago, which locks the foreground to it), an input of
     our own makes this process the one that sent the last input, which Windows lets take
-    the foreground: Shift alone does nothing in any app it could land in."""
+    the foreground. That input is a pointer move of no distance, never a key: a key goes
+    to the window in front, which is the user's until this succeeds. Whether it took is
+    the caller's to check (_ensure_foreground); nothing else is tried."""
     if user32.SetForegroundWindow(hwnd) and user32.GetForegroundWindow() == hwnd:
         return
     fg_thread = user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), None)
@@ -162,7 +164,7 @@ def _bring_to_front(hwnd: int) -> None:
     user32.AttachThreadInput(me, fg_thread, False)
     if user32.GetForegroundWindow() == hwnd:
         return
-    _send(_key(KEYS["shift"], False), _key(KEYS["shift"], True))
+    _send(_mouse(MOUSEEVENTF_MOVE))
     time.sleep(0.05)
     user32.SetForegroundWindow(hwnd)
 
@@ -358,13 +360,12 @@ def paste_text(
         with _active(hwnd, x, y):
             _ensure_foreground(hwnd, focus_at is not None)
             with watch() if watch and enter else nullcontext() as seen:
-                _chord(_vks("ctrl+v"))
+                _chord(hwnd, _vks("ctrl+v"))
                 if enter:
                     time.sleep(0.2)
                     if seen is not None and (ago := seen.user_seen()) is not None:
                         raise TypingInterrupted(ago, USER_IDLE_S, len(body), body + "\n")
-                    _ensure_foreground(hwnd, False)
-                    _chord([KEYS["enter"]])
+                    _chord(hwnd, [KEYS["enter"]])
         # The session fetches the text only when it pastes, after the keys arrive.
         time.sleep(0.5)
     finally:
@@ -397,8 +398,7 @@ def paste_line(
     try:
         time.sleep(0.2)  # the client announces the new clipboard to the session
         with _active(hwnd):
-            _ensure_foreground(hwnd, False)
-            _chord(_vks("ctrl+v"))
+            _chord(hwnd, _vks("ctrl+v"))
         end = time.monotonic() + timeout_s
         while time.monotonic() < end:
             if arrived():
@@ -406,7 +406,7 @@ def paste_line(
                     return
                 # Accepting it would run a pasted file's lines one by one as commands.
                 with _active(hwnd):
-                    _chord(_vks("escape"))
+                    _chord(hwnd, _vks("escape"))
                 raise PasteNotArrived(
                     "the session fetched an older clipboard, not this line (the terminal "
                     "asked before pasting several lines): the question was dismissed and "
@@ -462,7 +462,7 @@ def press(hwnd: int, combo: str, focus_at: tuple[int, int] | None = None) -> Non
     x, y = focus_at or (None, None)
     with _active(hwnd, x, y):
         _ensure_foreground(hwnd, focus_at is not None)
-        _chord(vks)
+        _chord(hwnd, vks)
 
 
 def _vks(combo: str) -> list[int]:
@@ -478,7 +478,11 @@ def _vks(combo: str) -> list[int]:
     return vks
 
 
-def _chord(vks: list[int]) -> None:
+def _chord(hwnd: int, vks: list[int]) -> None:
+    """The keys down and up, only while the session is in front. Once a key went down its
+    release goes whatever is in front by then: a modifier left down on this computer would
+    change every key the user types next."""
+    _ensure_foreground(hwnd, False)
     _send(*[_key(vk, False) for vk in vks])
     time.sleep(0.03)
     _send(*[_key(vk, True) for vk in reversed(vks)])

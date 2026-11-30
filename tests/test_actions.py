@@ -1767,6 +1767,69 @@ def test_a_focus_click_that_shows_no_picker_sends_nothing_more_and_fails():
     assert r.fields["window"] == "Notes..."
 
 
+def test_a_picker_left_open_is_picked_from_without_clicking_its_icon_again():
+    """A call that named no window in the picker leaves it open; the next call, naming one,
+    clicks that title: a click on the icon would close the picker and the one after open
+    it again, too late to be seen."""
+    switch = actions.builtin()["browser.switch"]
+    spots = {"session.taskbar.browser": (426, 30)}
+    ex = Picker({}, "terminal", spots=spots, card=True, shown=True)
+    r = Runner(ex).run(switch, {"window": "Notes"})
+    assert r.ok, r.failed
+    assert ex.inputs == ["click 528,102"] and r.fields["window"] == "Notes..."
+
+
+def test_no_key_is_sent_while_a_taskbar_picker_holds_the_keyboard():
+    """With a picker open the app under it still reads as the one in front, but the keys
+    go to the taskbar: refused as covered, naming the picker, before anything is sent."""
+    a = one('[[action.chat.a.step]]\ndo = "type"\ntext = "hi"')
+    spots = {"session.taskbar.start": (40, 30), "session.taskbar.browser": (426, 30)}
+    ex = Picker({}, "chat", spots=spots, card=True, shown=True)
+    r = Runner(ex).run(a, {})
+    assert not r.ok and ex.inputs == []
+    assert r.failed and r.failed["code"] == "covered"
+    assert "window picker of browser" in r.failed["reason"]
+    assert "Notes..." in r.failed["reason"] and "nothing was sent" in r.failed["reason"]
+    ex.shown = False  # closed: the same step types
+    assert Runner(ex).run(a, {}).ok and ex.inputs == ["type hi"]
+
+
+def test_one_line_on_a_card_or_a_panel_at_the_screens_edge_is_no_open_picker():
+    from jharokha.core.models import Line, Word
+
+    def ln(text: str, x: int, y: int = 96) -> Line:
+        return Line(text, (x, y, 7 * len(text), 14), (Word(text, (x, y, 7 * len(text), 14)),))
+
+    spots = {"session.taskbar.browser": (426, 30), "session.taskbar.terminal": (90, 30)}
+
+    def snap(*lines: Line, frame) -> Snapshot:  # noqa: ANN001
+        return Snapshot(1, (1200, 1200), list(lines), "chat", "main", spots=spots, frame=frame)
+
+    card = screen(picker_for(426))
+    assert actions.open_picker(snap(ln("Report...", 340), ln("Notes...", 500), frame=card))
+    assert not actions.open_picker(snap(ln("Notes...", 500), frame=card))  # one window
+    edge = screen(((4, 76, 320, 198), 249))  # pushed to the edge: a panel there, as often
+    assert not actions.open_picker(snap(ln("Draft...", 60), ln("Plan...", 220), frame=edge))
+
+
+def test_a_picker_is_found_in_the_ocr_lines_a_terminal_read_reshaped():
+    """A full read of a terminal replaces Windows OCR's lines with its grid's rows, which
+    run a picker's titles into the row under them; the titles are found in the OCR lines."""
+    from jharokha.core.models import Line, Word
+
+    def ln(text: str, x: int, y: int = 96) -> Line:
+        return Line(text, (x, y, 7 * len(text), 14), (Word(text, (x, y, 7 * len(text), 14)),))
+
+    card = screen(picker_for(426))
+    titles = [ln("Report...", 340), ln("Notes...", 500)]
+    row = [ln("  2 used raReport... Notes...lio1", 10)]
+    shaped = Snapshot(1, (1200, 1200), row, "terminal", "shell", frame=card, raw=titles)
+    assert [t.text for t in actions.picked(shaped, shaped, (426, 30))] == [
+        "Report...",
+        "Notes...",
+    ]
+
+
 def test_a_collect_stitches_a_threads_screens_by_their_pixels():
     from .test_stitch import TALL, screen
 
