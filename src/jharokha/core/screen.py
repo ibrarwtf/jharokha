@@ -21,7 +21,8 @@ from jharokha.core.watch import changed_bbox
 class ScreenError(Exception):
     """code is one of: not_windows, window_not_found, minimized, locked, no_frames,
     ocr_unavailable, region_out_of_bounds, timeout, covered, not_foreground, bad_key,
-    verify_unavailable, clipboard_busy, bad_prompt, bad_argument; refusals of input, where
+    verify_unavailable, clipboard_busy, bad_prompt, bad_argument, read_only (a source with no
+    input path: a capture device); refusals of input, where
     nothing was sent: wrong_app, front_changed, irreversible, input_leased, user_active."""
 
     def __init__(self, code: str, message: str, sent: int | None = None) -> None:

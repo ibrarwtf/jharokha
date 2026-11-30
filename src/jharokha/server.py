@@ -263,6 +263,9 @@ def build_server(
     ledger (core.ledger), when given, keeps its watcher off the window while a tool runs,
     gets a line for each act and do, and is read by jharokha_recent."""
     screen = Screen(source)
+    # A source with no input path at all (a capture device) says why, for status and do.
+    read_only: str | None = getattr(source, "read_only", None)
+    allow_input = allow_input and not read_only
     frames = Capture(capture)
     session = Session(screen, catalog or apps.catalog(), frames)
     actions = dict(actions if actions is not None else act.builtin())
@@ -758,7 +761,7 @@ def build_server(
             "input_allowed": allow_input,
             "found": False,
             "state": "window_not_found",
-        }
+        } | ({"read_only": read_only} if read_only else {})
         warnings: list[dict[str, Any]] = []
         try:
             w = screen.source.window(window_title)
@@ -779,6 +782,8 @@ def build_server(
                         info["input"] = inp = state["input"]
                         warnings += input_warnings(inp)
             at = where_now(window_title)
+            if describe := getattr(screen.source, "describe", None):
+                info |= describe()  # a capture device's mode and picture
             ident = at.ident
             info |= {"app": ident.app, "view": ident.view, "confidence": ident.confidence}
             if ident.ready is not None:
@@ -1605,6 +1610,8 @@ def build_server(
                 f"no action '{action}'. Actions: {', '.join(sorted(actions))}; see jharokha_apps.",
             )
         if not allow_input and not dry_run:
+            if read_only:
+                raise ScreenError("read_only", f"{read_only}; dry_run=true shows the plan.")
             raise ScreenError(
                 "input_disabled",
                 "this server was started without --allow-input, so actions only show their "

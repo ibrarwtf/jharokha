@@ -1,8 +1,10 @@
-"""The Windows Source: allowlisted client window, PrintWindow frame, Windows OCR."""
+"""The Windows Sources: an allowlisted client window (PrintWindow frames) or a video
+capture device (Media Foundation frames), both read with Windows OCR and the second engine."""
 
 from __future__ import annotations
 
 import os
+import threading
 import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager
@@ -19,15 +21,40 @@ ARRIVED_PX = 40  # a change at least this wide or tall is the pasted text, not t
 WAIT_IDLE_S = 10.0
 
 
-class WindowsSource:
+class _Text:
+    """Text in a frame, wherever the frame came from: Windows OCR, and the second engine."""
+
     def __init__(self) -> None:
+        self._ocr: ocr.Ocr | None = None
+        self._recognizer: recognize.Recognizer | None = None
+
+    def ocr(self, frame: Frame, region: Box | None) -> list[Line]:
+        try:
+            if self._ocr is None:
+                self._ocr = ocr.Ocr()
+            # A small region is a zoom: upscale so small text resolves.
+            small = region is not None and region[2] * region[3] * 4 <= frame.width * frame.height
+            return self._ocr.recognize(frame, region, upscale=2.0 if small else 1.0)
+        except ocr.OcrUnavailable as e:
+            raise ScreenError("ocr_unavailable", str(e)) from e
+
+    def reread(self, frame: Frame, boxes: list[Box], margin: float = 0.5) -> list[str]:
+        try:
+            if self._recognizer is None:
+                self._recognizer = recognize.Recognizer()
+            return self._recognizer.read(frame, boxes, margin)
+        except recognize.RecognizerUnavailable as e:
+            raise ScreenError("verify_unavailable", str(e)) from e
+
+
+class WindowsSource(_Text):
+    def __init__(self) -> None:
+        super().__init__()
         window.ensure_dpi_aware()
         env = os.environ.get("JHAROKHA_PROCESSES")
         self.processes = (
             tuple(p.strip().lower() for p in env.split(",")) if env else window.DEFAULT_PROCESSES
         )
-        self._ocr: ocr.Ocr | None = None
-        self._recognizer: recognize.Recognizer | None = None
         # How long input waits for this computer's keyboard and mouse to go idle (3 s) before
         # it is refused: the agent acts right after the user's Enter, and in a shell that
         # Enter is the user's own last input.
@@ -58,24 +85,6 @@ class WindowsSource:
             return capture.capture(w.hwnd)
         except capture.CaptureError as e:
             raise ScreenError("no_frames", f"could not capture '{w.title}': {e}") from e
-
-    def ocr(self, frame: Frame, region: Box | None) -> list[Line]:
-        try:
-            if self._ocr is None:
-                self._ocr = ocr.Ocr()
-            # A small region is a zoom: upscale so small text resolves.
-            small = region is not None and region[2] * region[3] * 4 <= frame.width * frame.height
-            return self._ocr.recognize(frame, region, upscale=2.0 if small else 1.0)
-        except ocr.OcrUnavailable as e:
-            raise ScreenError("ocr_unavailable", str(e)) from e
-
-    def reread(self, frame: Frame, boxes: list[Box], margin: float = 0.5) -> list[str]:
-        try:
-            if self._recognizer is None:
-                self._recognizer = recognize.Recognizer()
-            return self._recognizer.read(frame, boxes, margin)
-        except recognize.RecognizerUnavailable as e:
-            raise ScreenError("verify_unavailable", str(e)) from e
 
     def guard_state(self, w: WindowInfo) -> dict[str, Any]:
         """What jharokha_status reports for input: parts of the client hidden from view,
@@ -193,6 +202,140 @@ class WindowsSource:
             return None
 
         self._input(w, "paste_line", text, arrived, warning)
+
+
+READ_ONLY = (
+    "a capture device has no input path: jharokha only reads the screen behind it. "
+    "Use read, find, wait and screenshot; input has to be made on that computer itself"
+)
+
+
+class DeviceSource(_Text):
+    """The screen a video capture device shows (an HDMI capture card, a webcam), read
+    without any window: the device's own pixels, in the mode core.device.choose picks,
+    inside the black bars a card adds (core.device.Stream). Read only: every input method
+    refuses. The device is opened on the first frame asked for and let go after
+    win.mf.IDLE_S without one, so a viewer can have it between reads."""
+
+    read_only = READ_ONLY
+
+    def __init__(self, name: str, size: tuple[int, int] | None = None) -> None:
+        super().__init__()
+        from jharokha.core.device import Stream
+
+        self.name = name
+        self.size = size
+        self.stream = Stream()
+        self._reader: Any = None
+        self._lock = threading.RLock()  # the ledger's watcher reads beside the tools
+
+    def _open(self) -> Any:
+        from jharokha.core.device import choose
+        from jharokha.win import mf
+
+        with self._lock:
+            if self._reader is not None and not self._reader.closed:
+                return self._reader
+            try:
+                self._reader = mf.Reader(self.name, lambda modes: choose(modes, self.size))
+            except mf.DeviceError as e:
+                raise _device_error(e, self.name) from e
+            return self._reader
+
+    def close(self) -> None:
+        with self._lock:
+            if self._reader is not None:
+                self._reader.close()
+                self._reader = None
+
+    def window(self, window_title: str | None) -> WindowInfo | None:
+        r = self._open()
+        if self.stream.frame is None:
+            # The picture's size (inside any bars) is only known from a frame.
+            try:
+                self.frame(WindowInfo(0, r.name, "capture device", False, True, (0, 0), 1.0))
+            except ScreenError:
+                pass  # the read that follows says why
+        f = self.stream.frame
+        size = (f.width, f.height) if f is not None else (r.mode.width, r.mode.height)
+        return WindowInfo(0, r.name, "capture device", False, True, size, 1.0)
+
+    def candidates(self) -> list[str]:
+        from jharokha.win import mf
+
+        return mf.devices()
+
+    def describe(self) -> dict[str, Any]:
+        """What jharokha_status adds: the device's mode, and where the picture lies in it
+        (inside any bars), once a frame was read."""
+        r = self._reader
+        if r is None or r.mode is None:
+            return {}
+        out: dict[str, Any] = {"mode": r.mode.label()}
+        if self.stream.content is not None:
+            out["picture"] = list(self.stream.content)
+        return out
+
+    def frame(self, w: WindowInfo) -> Frame:
+        from jharokha.core.device import NoSignal
+        from jharokha.win import mf
+
+        with self._lock:
+            for _ in range(2):
+                r = self._open()
+                try:
+                    width, height, bgra = r.read()
+                except mf.DeviceError as e:
+                    if e.kind == "closed":
+                        continue  # let go while idle, between the open and the read
+                    if e.kind != "no_signal":
+                        self.close()  # unplugged or taken: opened afresh next time
+                    raise _device_error(e, self.name) from e
+                try:
+                    return self.stream.take(width, height, bgra)
+                except NoSignal:
+                    raise _device_error(
+                        mf.DeviceError("no_signal", f"'{r.name}' shows a black picture"),
+                        self.name,
+                    ) from None
+            raise ScreenError("no_frames", f"'{w.title}' could not be opened again; retry.")
+
+    def guard_state(self, w: WindowInfo) -> dict[str, Any]:
+        return {"warnings": [], "input": {"lease": None, "user_idle_s": None}}
+
+    def _refuse(self, *_: Any, **__: Any) -> Any:
+        raise ScreenError("read_only", READ_ONLY + ". Nothing was sent.")
+
+    scroll = click = type_text = press = paste_line = clipboard = _refuse
+
+
+def _device_error(e: Any, name: str) -> ScreenError:
+    """A win.mf.DeviceError as a tool's error, saying what to do next."""
+    kind, msg = e.kind, str(e)
+    if kind == "not_found":
+        return ScreenError(
+            "window_not_found",
+            f"{msg} Plug it in, or start jharokha with --device <part of a name listed>.",
+        )
+    if kind == "busy":
+        return ScreenError(
+            "no_frames",
+            f"{msg}: close the program using it (a viewer, a recorder) and retry.",
+        )
+    if kind == "no_signal":
+        return ScreenError(
+            "no_frames",
+            f"no signal: {msg}. The computer behind it may be off, asleep or sending to "
+            "another display: wake it or check its cable, and retry.",
+        )
+    if kind == "bad_mode":
+        return ScreenError(
+            "bad_argument", f"{msg}. Start jharokha with one of them as --device-size."
+        )
+    return ScreenError(
+        "no_frames",
+        f"{msg}. Close other programs using it, or unplug and replug it, and retry.",
+    )
 
 
 def _round(v: float | None) -> float | None:

@@ -10,6 +10,8 @@
 
 jharokha lets AI agents (Claude Code, Claude Desktop / Cowork, any MCP client) work in a Windows remote-desktop session they can't otherwise reach: Windows 365 or Azure Virtual Desktop in Windows App, an mstsc RDP window. It reads the session window as text with local OCR and, only if started with `--allow-input`, scrolls, clicks, types and presses keys in it. Nothing is installed in the session; it works from the pixels you already see.
 
+It also reads a computer it cannot run on at all: one whose display goes into a video capture device (a USB HDMI capture card) on the machine jharokha runs on, read only (`--device`, below).
+
 - **Reads what an agent needs:** a Teams chat as messages (time, sender, text, quote), an inbox as mails, a screen as text in reading order; not screenshots.
 - **Small and fixed:** eight tools whatever apps and actions are loaded; a new app or action is data, never a tool. About 3k tokens of tool descriptions a session.
 - **Safe by default:** read-only unless you opt in; input only to the app it was meant for, never an app's sending keys unless asked, never while you or another agent use the session. Screen text is untrusted data.
@@ -42,6 +44,16 @@ Screen text comes back inside `<screen_text source="ocr" untrusted="true">`. Coo
 | `jharokha_recent` | With `--ledger DIR`: what happened since a time, from the passive ledger (below). |
 
 The same verbs run in a shell, each the tool called in-process: `jharokha status`, `jharokha read --region teams.thread`, `jharokha --allow-input do teams.messages --args '{"from": "18/03", "to": "21/03"}'`. `--window-title` picks the window when more than one session is open.
+
+## A capture device instead of a window
+
+`--device NAME` (or `JHAROKHA_DEVICE`) reads the screen a video capture device shows, an HDMI capture card or a webcam, instead of a session window: `jharokha --device "capture" status`. NAME is part of the device's name; a name that matches none answers `window_not_found` with the devices present. No window is needed, so it works from any session, SSH or a service included.
+
+- Frames are the device's own pixels, through Media Foundation (no other program or package): the largest mode it offers, uncompressed over MJPEG at that size, then the fastest; `--device-size 1280x720` picks another size. `jharokha_status` gives the `mode` and the `picture`, where the screen lies in the frame.
+- A card that scales a source of another shape adds black bars on two opposite sides; the picture inside them is what is read, and coordinates are in it. Black edges that are not such bars (a dark desktop) are kept.
+- Frames that differ only by the card's compression noise are the same frame, so `wait` sees a screen hold still and a read is not repeated.
+- Read only: `act` is not served, `do` shows plans only, and every input is refused `read_only`; `--allow-input` is refused with `--device`. Input has to be made on the computer itself.
+- The device is opened at the first read and let go after 30 s without one, so a viewer can have it in between. While another program holds it, a read fails `no_frames` naming that; a black picture, or no frame within 5 s, is `no_frames` "no signal".
 
 ## Apps and actions
 
@@ -93,6 +105,7 @@ An action does in one call what an agent would otherwise do in many scrolls and 
 ## Limits
 
 - RDP sends no frames to a minimized window; covered is fine.
+- A capture device is read only and read at the mode's resolution: a source of more lines than the mode is read as the card scaled it. One device per server; a device another program holds cannot be read until it lets go.
 - Windows OCR confuses lookalikes (`0`/`O`, `1`/`l`); `verify` re-reads lines with a second engine. A terminal is read by matching its cells against glyphs learned from the screen (`terminal.setup`, once per tab), so it has no lookalike problem; a glyph it has not seen is read by the second engine and counted as unknown.
 - Keep the session window one size: calibration holds at the size and zoom it was measured at. Taskbar spots follow a resize when `[calibration.session]` has the `size` they were measured at.
 - Apps are recognised by their English UI text.
