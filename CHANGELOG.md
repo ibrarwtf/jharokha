@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.43.0
+
+- New `--device NAME` (or `JHAROKHA_DEVICE`): read the screen a video capture device shows (a USB HDMI capture card, a webcam) instead of a remote-desktop window. Frames come from the device through Media Foundation, with no window on this computer, so it works from SSH or a service. The largest mode is opened, uncompressed over MJPEG at that size (`--device-size WxH` for another); the picture inside the black bars a card adds is what is read; compression noise is no change. `jharokha_status` reports the device's `mode` and `picture`.
+- A source with no input path is read only whatever the flags: `act` is not served, `do` refuses `read_only` unless `dry_run`, and every input is refused `read_only` with what to use instead; `--allow-input` and `act` with `--device` are refused at the start.
+- A device held by another program, a black picture and no frame within 5 s fail `no_frames` saying which; a name that matches no device fails `window_not_found` with the devices present. The device is let go after 30 s without a read.
+
 ## v0.42.2
 
 - No key is sent while the session is not the window in front on this computer. Taking the foreground from a window Windows keeps it on now uses a pointer move of no distance, never a Shift tap, which went to that window; when Windows still refuses, input fails `not_foreground` and sends nothing. Every chord checks the front at its own keys, a paste's Escape included.

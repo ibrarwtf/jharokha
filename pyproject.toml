@@ -1,7 +1,7 @@
 [project]
 name = "jharokha"
-version = "0.42.2"
-description = "Local MCP server that lets AI agents read and, opt-in, operate a Windows remote-desktop session."
+version = "0.43.0"
+description = "Local MCP server that lets AI agents read and, opt-in, operate a Windows remote-desktop session, or read a screen through a video capture device."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
