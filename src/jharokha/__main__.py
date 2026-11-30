@@ -22,9 +22,20 @@ from jharokha.core.apps import Catalog
 from jharokha.core.trace import Trace
 
 
-def _source():  # noqa: ANN202
+def _source(args: argparse.Namespace):  # noqa: ANN202
     if sys.platform != "win32":
         sys.exit("not_windows: jharokha reads Windows remote-desktop windows and needs Windows.")
+    if args.device:
+        from jharokha.win.source import READ_ONLY, DeviceSource
+
+        # A device has no input path: say so here, not "add --allow-input".
+        if args.allow_input or args.cmd == "act":
+            sys.exit(f"read_only: {READ_ONLY}; --allow-input and act do not apply to --device.")
+        if args.window_title:
+            sys.exit("bad_argument: --device and --window-title pick different screens; give one.")
+        return DeviceSource(args.device, args.device_size)
+    if args.device_size:
+        sys.exit("bad_argument: --device-size goes with --device.")
     from jharokha.win.source import WindowsSource
 
     return WindowsSource()
@@ -38,6 +49,18 @@ def main() -> None:
     p = argparse.ArgumentParser(prog="jharokha", description=__doc__)
     p.add_argument("--version", action="version", version=f"jharokha {version()}")
     p.add_argument("--window-title", help="substring of the window title to pick")
+    p.add_argument(
+        "--device",
+        default=os.environ.get("JHAROKHA_DEVICE") or None,
+        help="read the screen a video capture device shows (an HDMI capture card), not a "
+        "window: part of its name (default: $JHAROKHA_DEVICE); read only",
+    )
+    p.add_argument(
+        "--device-size",
+        type=_size,
+        metavar="WxH",
+        help="with --device, the mode's size to open (default: the largest it offers)",
+    )
     p.add_argument(
         "--allow-input",
         action="store_true",
@@ -140,7 +163,15 @@ def main() -> None:
     e.add_argument("--app")
     e.add_argument("--text")
     args = p.parse_args()
-    source = _source()
+    source = _source(args)
+    try:
+        _main(args, source)
+    finally:
+        if close := getattr(source, "close", None):
+            close()
+
+
+def _main(args: argparse.Namespace, source: Any) -> None:
     trace = Trace(args.trace, include_text=args.trace_text)
     # beside the input lease (win.guard.Lease): what --allow-input may keep on disk
     keep = Path(tempfile.gettempdir()) / "jharokha" if args.allow_input else None
@@ -206,6 +237,15 @@ def _ledger(args: argparse.Namespace, watch: bool) -> Any:
     from jharokha.core.ledger import Ledger
 
     return Ledger(args.ledger, args.ledger_hours, watch=watch)
+
+
+def _size(v: str) -> tuple[int, int]:
+    from jharokha.core.device import parse_size
+
+    try:
+        return parse_size(v)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e)) from None
 
 
 def _region(v: str) -> str | list[int]:

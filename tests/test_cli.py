@@ -14,7 +14,7 @@ from jharokha import __main__ as cli
 
 
 def run(monkeypatch, source, *argv: str, stdin: str = "") -> None:
-    monkeypatch.setattr(cli, "_source", lambda: source)
+    monkeypatch.setattr(cli, "_source", lambda args: source)
     monkeypatch.setattr(sys, "argv", ["jharokha", *argv])
     monkeypatch.setattr(sys, "stdin", io.StringIO(stdin))
     cli.main()
